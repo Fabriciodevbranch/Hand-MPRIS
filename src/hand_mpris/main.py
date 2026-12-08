@@ -1,0 +1,120 @@
+"""CLI & GUI entry point for Hand MPRIS."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import time
+from pathlib import Path
+
+from hand_mpris.camera import list_cameras
+from hand_mpris.config import AppConfig
+from hand_mpris.mpris import MprisController
+from hand_mpris.service import GestureService
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="hand-mpris",
+        description="Control MPRIS media players using webcam hand gestures.",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run gesture tracking without opening the GTK4 window.",
+    )
+    parser.add_argument(
+        "--camera",
+        type=str,
+        default="",
+        help="Override camera device path (e.g. /dev/video2).",
+    )
+    parser.add_argument(
+        "--player",
+        type=str,
+        default="",
+        help="Preferred MPRIS player name or bus name.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to JSON config file.",
+    )
+    parser.add_argument(
+        "--list-cameras",
+        action="store_true",
+        help="List detected V4L2 capture cameras and exit.",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable debug logging.",
+    )
+    return parser.parse_args(argv)
+
+
+def _run_headless(args: argparse.Namespace) -> int:
+    config = AppConfig.load(args.config)
+    if args.camera:
+        config.camera_device = args.camera
+    if args.player:
+        config.preferred_player = args.player
+    config.show_preview = False
+
+    mpris = MprisController()
+    service = GestureService(
+        config=config,
+        mpris=mpris,
+        on_status=lambda s: logging.info("Status: %s (%s)", s.state, s.camera_path or s.error),
+        on_action=lambda e, r: logging.info("Action: %s -> %s", e.gesture.display_name, r.detail),
+    )
+
+    stop_flag = False
+
+    def _handle_sig(_sig, _frame) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+
+    service.start()
+    try:
+        while not stop_flag:
+            time.sleep(0.2)
+    finally:
+        service.shutdown()
+        mpris.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    if args.list_cameras:
+        cams = list_cameras()
+        if not cams:
+            print("No usable V4L2 video capture cameras found.")
+        for cam in cams:
+            print(f"{cam.path}\t{cam.name}")
+        return 0
+
+    if args.headless:
+        return _run_headless(args)
+
+    # Launch Lavender GTK4 + Libadwaita desktop interface
+    from hand_mpris.ui.app import HandMprisApplication
+
+    app = HandMprisApplication(config_path=args.config)
+    return int(app.run([]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

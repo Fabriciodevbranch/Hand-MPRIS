@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hand-mpris"
+version = "0.1.0"
+description = "Control Linux MPRIS media players using webcam hand gestures with a Lavender GTK4 UI."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mediapipe>=0.10.14",
+    "opencv-python-headless>=4.10.0",
+    "dbus-next>=0.2.3",
+    "SpeechRecognition>=3.10.0",
+    "sounddevice>=0.5.0",
+    "faster-whisper>=1.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+hand-mpris = "hand_mpris.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,222 @@
+<mxfile host="app.diagrams.net" modified="2026-12-01T17:53:00.000Z" agent="Hand-MPRIS" version="24.7.17" type="device">
+  <diagram id="hand-mpris-arch" name="Hand MPRIS Architecture">
+    <mxGraphModel dx="1680" dy="1050" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1650" pageHeight="1080" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title Banner -->
+        <mxCell id="title" value="&lt;b&gt;Hand MPRIS — System Architecture&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:12px; color:#5E4E7D;&quot;&gt;Webcam Hand-Gesture MPRIS2 Controller · Lavender GTK4 + Libadwaita UI · Local 8-Language Whisper Voice Search &amp;amp; Targeted Tab Control&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAE0FA;strokeColor=#7E57C2;strokeWidth=2;fontColor=#281E3B;fontSize=18;arcSize=12;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="1590" height="64" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ZONE 1: GTK4 + Libadwaita UI (Main Thread) ==================== -->
+        <mxCell id="zone_ui" value="GTK4 + Libadwaita Desktop UI  (Main Thread)" style="swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=8;startSize=32;fillColor=#EAE0FA;strokeColor=#7E57C2;strokeWidth=2;fontColor=#281E3B;swimlaneFillColor=#FBF9FF;fontStyle=1;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="30" y="105" width="980" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_main" value="&lt;b&gt;main.py&lt;/b&gt;&lt;br&gt;CLI &amp;amp; GUI Entry Point&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#6B5891;&quot;&gt;--headless · --camera&lt;br&gt;--player · --list-cameras&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#9575CD;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_ui">
+          <mxGeometry x="20" y="50" width="180" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_app" value="&lt;b&gt;ui/app.py + window.py&lt;/b&gt;&lt;br&gt;Adw.ApplicationWindow&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#6B5891;&quot;&gt;assets/lavender.css&lt;br&gt;Service Switch · Camera Selector&lt;br&gt;Sensitivity Sliders · Experimental UI&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7E57C2;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_ui">
+          <mxGeometry x="230" y="50" width="245" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_overlay" value="&lt;b&gt;ui/overlay.py + Gtk.Picture&lt;/b&gt;&lt;br&gt;Live Camera Preview HUD&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#6B5891;&quot;&gt;Latest-Frame Slot (GLib.idle_add)&lt;br&gt;21-Point Skeleton · Trail&lt;br&gt;Bottom Guard · MIC LISTENING&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#9575CD;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_ui">
+          <mxGeometry x="505" y="50" width="235" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_config" value="&lt;b&gt;config.py&lt;/b&gt;&lt;br&gt;AppConfig + JSON Persistence&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#6B5891;&quot;&gt;~/.config/hand-mpris/config.json&lt;br&gt;Sensitivity Threshold Formulas&lt;br&gt;Live Hot-Reload&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFE7FC;strokeColor=#7E57C2;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_ui">
+          <mxGeometry x="770" y="50" width="190" height="115" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ZONE 2: Vision & Gesture Worker Thread ==================== -->
+        <mxCell id="zone_vision" value="Vision &amp;amp; Gesture Recognition Pipeline  (Background Worker Thread)" style="swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=8;startSize=32;fillColor=#EDE7F6;strokeColor=#5E35B1;strokeWidth=2;fontColor=#281E3B;swimlaneFillColor=#F8F5FD;fontStyle=1;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="30" y="330" width="980" height="285" as="geometry" />
+        </mxCell>
+        <mxCell id="vis_service" value="&lt;b&gt;service.py — GestureService&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px; color:#4A3570;&quot;&gt;Worker Lifecycle (start / stop / shutdown) · Live Camera Hot-Switch · Event Router (MPRIS &amp;amp; Voice) · Immediate Camera &amp;amp; Mic Release&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E4D7FA;strokeColor=#5E35B1;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_vision">
+          <mxGeometry x="20" y="48" width="940" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="vis_camera" value="&lt;b&gt;camera.py&lt;/b&gt;&lt;br&gt;V4L2 Discovery &amp;amp; Capture&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#5E4E7D;&quot;&gt;VIDIOC_QUERYCAP ioctl&lt;br&gt;Filters metadata nodes&lt;br&gt;OpenCV Headless + Mirror&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7E57C2;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_vision">
+          <mxGeometry x="20" y="135" width="225" height="125" as="geometry" />
+        </mxCell>
+        <mxCell id="vis_tracker" value="&lt;b&gt;tracker.py&lt;/b&gt;&lt;br&gt;MediaPipe HandTracker&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#5E4E7D;&quot;&gt;HandLandmarker (VIDEO mode)&lt;br&gt;assets/hand_landmarker.task&lt;br&gt;21 Normalized Landmarks → HandFrame&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7E57C2;strokeWidth=1.5;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_vision">
+          <mxGeometry x="295" y="135" width="265" height="125" as="geometry" />
+        </mxCell>
+        <mxCell id="vis_gestures" value="&lt;b&gt;gestures.py — GestureRecognizer&lt;/b&gt;&lt;br&gt;Pure-Python State Machine&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#5E4E7D;&quot;&gt;• Open ↔ Closed: Pause / Play&lt;br&gt;• Anchor Slide L/R: Next / Previous (+cooldown)&lt;br&gt;• Anchor Slide U/D: Continuous Vol (+edge guard)&lt;br&gt;• Exp: 1-Finger (Mic) &amp;amp; 2-Fingers (Close Tab)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5E35B1;strokeWidth=2;fontColor=#281E3B;fontSize=12;" vertex="1" parent="zone_vision">
+          <mxGeometry x="615" y="135" width="345" height="125" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ZONE 3: Media Control (Asyncio D-Bus Thread) ==================== -->
+        <mxCell id="zone_mpris" value="Media &amp;amp; Audio Control  (Dedicated asyncio D-Bus Thread)" style="swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=8;startSize=32;fillColor=#E3F2FD;strokeColor=#1976D2;strokeWidth=2;fontColor=#0D47A1;swimlaneFillColor=#F5FAFF;fontStyle=1;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1055" y="105" width="565" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="mpris_ctrl" value="&lt;b&gt;mpris.py — MprisController&lt;/b&gt;&lt;br&gt;Direct D-Bus Messages (dbus-next)&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#1565C0;&quot;&gt;No XML Introspection (Chrome/Electron-safe)&lt;br&gt;Player Priority: Preferred → Playing → Paused&lt;br&gt;Play · Pause · Next · Previous · Volume Probe &amp;amp; Cache&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#1976D2;strokeWidth=1.5;fontColor=#0D47A1;fontSize=12;" vertex="1" parent="zone_mpris">
+          <mxGeometry x="25" y="50" width="515" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="mpris_sysvol" value="&lt;b&gt;SystemVolumeController&lt;/b&gt;  (Automatic Fallback)&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#1565C0;&quot;&gt;Triggered consistently for BOTH Vol+ &amp;amp; Vol- when a player ignores MPRIS Volume writes (e.g. Chrome static 1.0)&lt;br&gt;PipeWire (wpctl set-volume -l 1.0) → PulseAudio (pactl)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EBF5FF;strokeColor=#42A5F5;strokeWidth=1.5;fontColor=#0D47A1;fontSize=12;" vertex="1" parent="zone_mpris">
+          <mxGeometry x="25" y="155" width="515" height="75" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ZONE 4: Experimental Voice Search & Tab Control ==================== -->
+        <mxCell id="zone_voice" value="Experimental Voice YouTube Search &amp;amp; Tab Control  (Opt-In · Background Threads)" style="swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=8;startSize=32;fillColor=#FCE4EC;strokeColor=#B83280;strokeWidth=2;fontColor=#7B1FA2;swimlaneFillColor=#FFF8FB;fontStyle=1;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="1055" y="385" width="565" height="445" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_mic" value="&lt;b&gt;voice_search.py — MicrophoneRecorder&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;16 kHz Mono 16-bit PCM&lt;br&gt;PipeWire (pw-record) → sounddevice fallback&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#C2185B;strokeWidth=1.5;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="25" y="48" width="250" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_yt" value="&lt;b&gt;YouTube Best-Match Search&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;No API Key · ytInitialData parser&lt;br&gt;Extracts top watch?v=&amp;lt;videoId&amp;gt;&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#C2185B;strokeWidth=1.5;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="305" y="48" width="235" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_stt_manual" value="&lt;b&gt;Manual Fixed-Lang STT&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;SpeechRecognition&lt;br&gt;(Google Web Speech)&lt;br&gt;Used when Auto-Detect OFF&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#BA68C8;strokeWidth=1.5;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="25" y="148" width="210" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_stt_whisper" value="&lt;b&gt;whisper_stt.py — WhisperAutoSTT&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;Offline faster-whisper (CTranslate2 INT8)&lt;br&gt;Models: base (~145MB) / small (~460MB)&lt;br&gt;Constrained 8-Lang ID: PT·EN·ES·DE·FR·JA·ZH·RU&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E5F5;strokeColor=#8E24AA;strokeWidth=1.8;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="255" y="148" width="285" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_tabmgr" value="&lt;b&gt;tab_manager.py — ManagedTabManager&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;Tier 1: BrowserTabBridge HTTP Long-Poll Server (127.0.0.1:38471)&lt;br&gt;Tier 2: Zero-Setup Managed Browser Window (isolated profile PID)&lt;br&gt;2-Finger Close targets ONLY the last opened YouTube tab/window&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#B83280;strokeWidth=1.8;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="25" y="258" width="515" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="voice_ext" value="&lt;b&gt;browser_extension/&lt;/b&gt;  (Manifest V3 · Chrome, Chromium, Brave, Firefox)&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#7B1FA2;&quot;&gt;background.js polls /poll &amp;amp; posts /ack · Tracks exact tabId in session storage + tabs.onRemoved&lt;br&gt;Executes tabs.create(url) &amp;amp; background tabs.remove(lastTabId) even when on another tab&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE4EC;strokeColor=#AD1457;strokeWidth=1.5;fontColor=#4A148C;fontSize=12;" vertex="1" parent="zone_voice">
+          <mxGeometry x="25" y="355" width="515" height="72" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ZONE 5: Linux OS & Hardware Layer ==================== -->
+        <mxCell id="zone_os" value="Linux OS, Hardware &amp;amp; Desktop Ecosystem" style="swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=8;startSize=32;fillColor=#E8F5E9;strokeColor=#2E7D32;strokeWidth=2;fontColor=#1B5E20;swimlaneFillColor=#F6FBF6;fontStyle=1;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="30" y="655" width="980" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="os_cam" value="&lt;b&gt;V4L2 Webcams&lt;/b&gt;&lt;br&gt;/dev/video*&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#2E7D32;&quot;&gt;Integrated / USB Cameras&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#43A047;strokeWidth=1.5;fontColor=#1B5E20;fontSize=12;" vertex="1" parent="zone_os">
+          <mxGeometry x="20" y="55" width="170" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="os_mic" value="&lt;b&gt;Audio Input / Output&lt;/b&gt;&lt;br&gt;PipeWire / PulseAudio&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#2E7D32;&quot;&gt;wpctl · pw-record · pactl&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#43A047;strokeWidth=1.5;fontColor=#1B5E20;fontSize=12;" vertex="1" parent="zone_os">
+          <mxGeometry x="215" y="55" width="180" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="os_dbus" value="&lt;b&gt;User Session D-Bus&lt;/b&gt;&lt;br&gt;org.mpris.MediaPlayer2.*&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#2E7D32;&quot;&gt;Chrome · Spotify · Firefox · VLC&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#43A047;strokeWidth=1.5;fontColor=#1B5E20;fontSize=12;" vertex="1" parent="zone_os">
+          <mxGeometry x="420" y="55" width="215" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="os_browser" value="&lt;b&gt;Web Browsers &amp;amp; YouTube&lt;/b&gt;&lt;br&gt;Chrome · Firefox · xdg-open&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#2E7D32;&quot;&gt;youtube.com/watch?v=...&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#43A047;strokeWidth=1.5;fontColor=#1B5E20;fontSize=12;" vertex="1" parent="zone_os">
+          <mxGeometry x="660" y="55" width="190" height="92" as="geometry" />
+        </mxCell>
+        <mxCell id="os_models" value="&lt;b&gt;Local Model Cache&lt;/b&gt;&lt;br&gt;MediaPipe + HF Hub&lt;br&gt;&lt;font style=&quot;font-size:10px; color:#2E7D32;&quot;&gt;hand_landmarker.task&lt;br&gt;Whisper base / small&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#43A047;strokeWidth=1.5;fontColor=#1B5E20;fontSize=12;" vertex="1" parent="zone_os">
+          <mxGeometry x="865" y="55" width="98" height="92" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== LEGEND BAR ==================== -->
+        <mxCell id="legend_box" value="&lt;b&gt;Legend:&lt;/b&gt;   &lt;font color=&quot;#7E57C2&quot;&gt;■&lt;/font&gt; GTK4 Main Thread &amp;amp; Vision Worker     &lt;font color=&quot;#1976D2&quot;&gt;■&lt;/font&gt; Asyncio D-Bus / MPRIS2 Thread     &lt;font color=&quot;#B83280&quot;&gt;■&lt;/font&gt; Experimental Voice Search &amp;amp; Tab Bridge (Opt-In)     &lt;font color=&quot;#2E7D32&quot;&gt;■&lt;/font&gt; Linux OS &amp;amp; Hardware     &lt;b&gt;───▶&lt;/b&gt; Data / Control Flow     &lt;b&gt;- - -▶&lt;/b&gt; Fallback / Optional Path" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D4C4F0;strokeWidth=1.5;fontColor=#3A2A59;fontSize=11;align=center;" vertex="1" parent="1">
+          <mxGeometry x="30" y="860" width="1590" height="44" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== INTERNAL & CROSS-ZONE EDGES ==================== -->
+        <!-- UI internal -->
+        <mxCell id="e_main_app" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E57C2;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="zone_ui" source="ui_main" target="ui_app">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_app_overlay" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E57C2;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="zone_ui" source="ui_app" target="ui_overlay">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_app_config" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E57C2;strokeWidth=1.5;endArrow=block;endFill=1;startArrow=block;startFill=1;" edge="1" parent="zone_ui" source="ui_overlay" target="ui_config">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Vision internal pipeline -->
+        <mxCell id="e_cam_track" value="BGR Frame" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#5E35B1;strokeWidth=2;endArrow=block;endFill=1;fontSize=10;fontColor=#4A3570;" edge="1" parent="zone_vision" source="vis_camera" target="vis_tracker">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_track_gest" value="HandFrame" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#5E35B1;strokeWidth=2;endArrow=block;endFill=1;fontSize=10;fontColor=#4A3570;" edge="1" parent="zone_vision" source="vis_tracker" target="vis_gestures">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_srv_cam" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E57C2;strokeWidth=1.2;dashed=1;endArrow=block;endFill=1;" edge="1" parent="zone_vision" source="vis_service" target="vis_camera">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_srv_gest" value="GestureEvent" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#5E35B1;strokeWidth=1.5;endArrow=block;endFill=1;fontSize=10;fontColor=#4A3570;" edge="1" parent="zone_vision" source="vis_gestures" target="vis_service">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- UI <-> Vision -->
+        <mxCell id="e_ui_to_srv" value="Start / Stop / Live Config" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E57C2;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#4A3570;" edge="1" parent="1" source="ui_app" target="vis_service">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_srv_to_overlay" value="Frames + Pose + Status (GLib.idle_add)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#9575CD;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#4A3570;" edge="1" parent="1" source="vis_service" target="ui_overlay">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Vision -> MPRIS -->
+        <mxCell id="e_srv_to_mpris" value="Play · Pause · Next · Prev · Vol ±" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#1976D2;strokeWidth=2;endArrow=block;endFill=1;fontSize=10;fontColor=#0D47A1;" edge="1" parent="1" source="vis_service" target="mpris_ctrl">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1030" y="407" />
+              <mxPoint x="1030" y="198" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- MPRIS internal fallback -->
+        <mxCell id="e_mpris_fallback" value="fallback if Volume unsupported" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#1976D2;strokeWidth=1.5;dashed=1;endArrow=block;endFill=1;fontSize=10;fontColor=#1565C0;" edge="1" parent="zone_mpris" source="mpris_ctrl" target="mpris_sysvol">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Vision -> Experimental Voice -->
+        <mxCell id="e_srv_to_voice" value="1-Finger Voice / 2-Finger Close" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#B83280;strokeWidth=2;endArrow=block;endFill=1;fontSize=10;fontColor=#880E4F;" edge="1" parent="1" source="vis_service" target="zone_voice">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1030" y="407" />
+              <mxPoint x="1030" y="510" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Voice internal pipeline -->
+        <mxCell id="e_mic_manual" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#C2185B;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="zone_voice" source="voice_mic" target="voice_stt_manual">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mic_whisper" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#8E24AA;strokeWidth=1.8;endArrow=block;endFill=1;" edge="1" parent="zone_voice" source="voice_mic" target="voice_stt_whisper">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_manual_yt" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#C2185B;strokeWidth=1.3;dashed=1;endArrow=block;endFill=1;" edge="1" parent="zone_voice" source="voice_stt_manual" target="voice_yt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_whisper_yt" value="Query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#8E24AA;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#4A148C;" edge="1" parent="zone_voice" source="voice_stt_whisper" target="voice_yt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_yt_tab" value="watch?v=..." style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#B83280;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#880E4F;" edge="1" parent="zone_voice" source="voice_yt" target="voice_tabmgr">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="550" y="85" />
+              <mxPoint x="550" y="297" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_tab_ext" value="HTTP /poll &amp;amp; /ack" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#AD1457;strokeWidth=1.8;endArrow=block;endFill=1;startArrow=block;startFill=1;fontSize=10;fontColor=#880E4F;" edge="1" parent="zone_voice" source="voice_tabmgr" target="voice_ext">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- OS / Hardware connections -->
+        <mxCell id="e_os_cam" value="V4L2 Video" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2E7D32;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#1B5E20;" edge="1" parent="1" source="os_cam" target="vis_camera">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_os_models" value="Model File" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2E7D32;strokeWidth=1.4;dashed=1;endArrow=block;endFill=1;fontSize=10;fontColor=#1B5E20;" edge="1" parent="1" source="os_models" target="vis_tracker">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="944" y="635" />
+              <mxPoint x="458" y="635" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mpris_dbus" value="D-Bus" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#1976D2;strokeWidth=1.6;endArrow=block;endFill=1;fontSize=10;fontColor=#0D47A1;" edge="1" parent="1" source="mpris_ctrl" target="os_dbus">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1032" y="245" />
+              <mxPoint x="1032" y="638" />
+              <mxPoint x="558" y="638" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ext_browser" value="Open / Close Tab" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2E7D32;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#1B5E20;" edge="1" parent="1" source="voice_ext" target="os_browser">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1032" y="776" />
+              <mxPoint x="1032" y="756" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

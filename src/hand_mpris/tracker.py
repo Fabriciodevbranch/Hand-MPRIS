@@ -1,0 +1,95 @@
+"""MediaPipe HandLandmarker wrapper producing normalized hand landmark frames."""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import mediapipe as mp
+import numpy as np
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision as mp_vision
+
+from hand_mpris.config import default_model_path
+
+logger = logging.getLogger(__name__)
+
+# Standard 21-landmark skeleton connections for drawing preview overlays
+HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
+    (0, 1), (1, 2), (2, 3), (3, 4),          # Thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),          # Index
+    (5, 9), (9, 10), (10, 11), (11, 12),     # Middle
+    (9, 13), (13, 14), (14, 15), (15, 16),   # Ring
+    (13, 17), (0, 17), (17, 18), (18, 19), (19, 20),  # Pinky + palm base
+)
+
+
+@dataclass(frozen=True)
+class HandFrame:
+    """Single frame of hand tracking output."""
+
+    timestamp: float
+    landmarks: tuple[tuple[float, float, float], ...] | None
+    handedness: str = ""
+
+
+class HandTracker:
+    """Wraps MediaPipe HandLandmarker in VIDEO mode for real-time tracking."""
+
+    def __init__(
+        self,
+        model_path: Path | None = None,
+        min_detection_confidence: float = 0.55,
+        min_presence_confidence: float = 0.55,
+        min_tracking_confidence: float = 0.50,
+    ) -> None:
+        self._model_path = model_path or default_model_path()
+        if not self._model_path.exists():
+            raise FileNotFoundError(
+                f"MediaPipe hand landmarker model not found at {self._model_path}"
+            )
+
+        base_options = mp_python.BaseOptions(model_asset_path=str(self._model_path))
+        options = mp_vision.HandLandmarkerOptions(
+            base_options=base_options,
+            running_mode=mp_vision.RunningMode.VIDEO,
+            num_hands=1,
+            min_hand_detection_confidence=min_detection_confidence,
+            min_hand_presence_confidence=min_presence_confidence,
+            min_tracking_confidence=min_tracking_confidence,
+        )
+        self._landmarker = mp_vision.HandLandmarker.create_from_options(options)
+        self._last_ts_ms: int = 0
+
+    def process(self, bgr_frame: np.ndarray, timestamp: float | None = None) -> HandFrame:
+        """Detect hand landmarks in a BGR OpenCV frame."""
+        now = timestamp if timestamp is not None else time.monotonic()
+        ts_ms = int(now * 1000)
+        if ts_ms <= self._last_ts_ms:
+            ts_ms = self._last_ts_ms + 1
+        self._last_ts_ms = ts_ms
+
+        rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = self._landmarker.detect_for_video(mp_image, ts_ms)
+
+        if not result.hand_landmarks:
+            return HandFrame(timestamp=now, landmarks=None, handedness="")
+
+        hand = result.hand_landmarks[0]
+        coords = tuple((float(lm.x), float(lm.y), float(lm.z)) for lm in hand)
+
+        handedness = ""
+        if result.handedness and result.handedness[0]:
+            handedness = result.handedness[0][0].category_name or ""
+
+        return HandFrame(timestamp=now, landmarks=coords, handedness=handedness)
+
+    def close(self) -> None:
+        try:
+            self._landmarker.close()
+        except Exception:
+            pass

@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Hand MPRIS Tab Bridge",
+  "version": "0.1.0",
+  "description": "Lets Hand MPRIS open YouTube voice-search tabs in your browser and close that exact tab with a 2-finger gesture even when another tab is active.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:38471/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "hand-mpris-tab-bridge@local",
+      "strict_min_version": "121.0"
+    }
+  }
+}

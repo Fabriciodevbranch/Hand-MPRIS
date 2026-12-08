@@ -1,0 +1,205 @@
+/* Lavender Theme for Hand MPRIS (GTK4 + Libadwaita) */
+
+@define-color accent_color #6E4BB8;
+@define-color accent_bg_color #7E57C2;
+@define-color accent_fg_color #FFFFFF;
+
+@define-color window_bg_color #F4EFFB;
+@define-color window_fg_color #281E3B;
+
+@define-color view_bg_color #FBF9FF;
+@define-color view_fg_color #281E3B;
+
+@define-color headerbar_bg_color #EAE0FA;
+@define-color headerbar_fg_color #281E3B;
+@define-color headerbar_border_color #D4C4F0;
+@define-color headerbar_backdrop_color #EFE7FB;
+
+@define-color card_bg_color #FFFFFF;
+@define-color card_fg_color #281E3B;
+@define-color card_shade_color rgba(102, 71, 166, 0.08);
+
+@define-color popover_bg_color #FBF9FF;
+@define-color popover_fg_color #281E3B;
+
+window,
+.background {
+    background-color: @window_bg_color;
+    color: @window_fg_color;
+}
+
+headerbar {
+    background-color: @headerbar_bg_color;
+    color: @headerbar_fg_color;
+    border-bottom: 1px solid @headerbar_border_color;
+    box-shadow: none;
+}
+
+/* Hero service control card */
+.lavender-hero-card {
+    background: linear-gradient(135deg, #EFE7FC 0%, #E4D7FA 100%);
+    border: 1px solid #CDBAEF;
+    border-radius: 16px;
+    padding: 16px 18px;
+    box-shadow: 0 3px 12px rgba(108, 72, 178, 0.10);
+}
+
+.lavender-card {
+    background-color: #FFFFFF;
+    border: 1px solid #DFD3F6;
+    border-radius: 14px;
+    padding: 12px 14px;
+    box-shadow: 0 2px 8px rgba(108, 72, 178, 0.06);
+}
+
+/* Status pills */
+.status-pill {
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-weight: 700;
+    font-size: 0.85em;
+}
+
+.status-active {
+    background-color: #7E57C2;
+    color: #FFFFFF;
+}
+
+.status-listening {
+    background-color: #B83280;
+    color: #FFFFFF;
+}
+
+.status-starting {
+    background-color: #D8C7F7;
+    color: #3D246C;
+}
+
+.status-stopped {
+    background-color: #E7DFF5;
+    color: #5E4E7D;
+}
+
+.status-error {
+    background-color: #F6D2DC;
+    color: #8C1D40;
+}
+
+/* Telemetry stat chips inside hero card */
+.telemetry-chip {
+    background-color: rgba(255, 255, 255, 0.78);
+    border: 1px solid #D8C9F2;
+    border-radius: 12px;
+    padding: 8px 12px;
+}
+
+.telemetry-label {
+    font-size: 0.78em;
+    font-weight: 600;
+    color: #6B5891;
+    letter-spacing: 0.03em;
+}
+
+.telemetry-value {
+    font-size: 0.94em;
+    font-weight: 700;
+    color: #2B1F42;
+}
+
+/* Preview frame container */
+.preview-frame {
+    background-color: #241B35;
+    border: 2px solid #C8B4EC;
+    border-radius: 14px;
+    min-height: 240px;
+}
+
+.preview-placeholder {
+    color: #D6C7F5;
+    font-weight: 600;
+}
+
+/* Master switch styling */
+switch {
+    background-color: #D6C9EE;
+    border-radius: 999px;
+}
+
+switch:checked {
+    background-color: #7E57C2;
+}
+
+switch > slider {
+    background-color: #FFFFFF;
+    border-radius: 999px;
+    box-shadow: 0 1px 3px rgba(40, 26, 68, 0.25);
+}
+
+/* Lavender sliders */
+scale trough {
+    background-color: #E3D8F7;
+    border-radius: 999px;
+    min-height: 6px;
+}
+
+scale highlight {
+    background-color: #7E57C2;
+    border-radius: 999px;
+}
+
+scale slider {
+    background-color: #6E4BB8;
+    border: 2px solid #FFFFFF;
+    border-radius: 999px;
+    min-width: 18px;
+    min-height: 18px;
+    box-shadow: 0 1px 4px rgba(70, 42, 128, 0.35);
+}
+
+/* Preferences groups & boxed lists */
+list.boxed-list {
+    background-color: #FFFFFF;
+    border: 1px solid #DFD3F6;
+    border-radius: 14px;
+}
+
+list.boxed-list > row {
+    border-bottom: 1px solid #EFE8FA;
+}
+
+list.boxed-list > row:last-child {
+    border-bottom: none;
+}
+
+.slider-value-badge {
+    background-color: #EFE7FC;
+    color: #53348E;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-weight: 700;
+    font-size: 0.86em;
+    min-width: 46px;
+}
+
+.lavender-reset-btn {
+    background-color: #EAE0FA;
+    color: #4D3087;
+    border: 1px solid #CEBBEF;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-weight: 600;
+    font-size: 0.85em;
+}
+
+.lavender-reset-btn:hover {
+    background-color: #DFD0F8;
+}
+
+.gesture-legend-chip {
+    background-color: #F2EBFC;
+    border: 1px solid #DDD0F5;
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 0.84em;
+    color: #3A2A59;
+}

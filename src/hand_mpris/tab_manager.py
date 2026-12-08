@@ -1,0 +1,514 @@
+"""Targeted browser tab manager for Experimental Voice YouTube Search.
+
+Supports two seamless modes so the 2-finger gesture always closes ONLY the exact
+YouTube tab opened by the last voice search (even if another tab is active, and
+doing nothing if already closed):
+
+1. Companion Browser Extension Bridge (http://127.0.0.1:38471):
+   When the bundled `browser_extension/` is loaded in Chrome/Firefox, opens a
+   real tab inside your existing browser window, tracks its exact tabId, and
+   closes that exact background tab on demand via `tabs.remove(tabId)`.
+
+2. Zero-Setup Managed Browser Fallback:
+   When no extension is connected, launches a dedicated managed browser window
+   for the configured browser and tracks its exact process handle so 2-finger
+   close terminates ONLY that window (and does nothing if already closed).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BRIDGE_HOST = "127.0.0.1"
+DEFAULT_BRIDGE_PORT = 38471
+
+_CHROMIUM_BINARIES = {
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "brave-browser",
+    "vivaldi",
+    "opera",
+    "microsoft-edge",
+}
+_FIREFOX_BINARIES = {"firefox", "zen-browser"}
+
+
+@dataclass(frozen=True)
+class TabActionResult:
+    ok: bool
+    status: str  # "opened", "closed", "already_closed", "none", "error"
+    mode: str  # "extension", "managed", "external"
+    detail: str
+
+
+class BrowserTabBridge:
+    """Localhost-only HTTP long-poll bridge for the companion browser extension."""
+
+    _POLL_HOLD_SEC = 20.0
+    _CONNECTED_TTL_SEC = 32.0
+
+    def __init__(
+        self,
+        host: str = DEFAULT_BRIDGE_HOST,
+        port: int = DEFAULT_BRIDGE_PORT,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._cmd_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._lock = threading.Lock()
+        self._cmd_seq = 0
+        self._pending_acks: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
+        self._last_poll_ts: float = 0.0
+        self._extension_browser: str = ""
+        self._stopping = False
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None
+
+    @property
+    def is_extension_connected(self) -> bool:
+        with self._lock:
+            return (
+                self._last_poll_ts > 0.0
+                and (time.monotonic() - self._last_poll_ts) < self._CONNECTED_TTL_SEC
+            )
+
+    @property
+    def extension_browser(self) -> str:
+        with self._lock:
+            return self._extension_browser
+
+    def start(self) -> bool:
+        if self._server is not None:
+            return True
+        self._stopping = False
+        bridge = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                return
+
+            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Browser")
+                self.end_headers()
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path.startswith("/health"):
+                    self._send_json(200, {"ok": True, "service": "hand-mpris"})
+                    return
+                if not self.path.startswith("/poll"):
+                    self._send_json(404, {"error": "not_found"})
+                    return
+
+                browser_hdr = self.headers.get("X-Browser", "").strip()
+                with bridge._lock:
+                    bridge._last_poll_ts = time.monotonic()
+                    if browser_hdr:
+                        bridge._extension_browser = browser_hdr
+
+                deadline = time.monotonic() + bridge._POLL_HOLD_SEC
+                while not bridge._stopping:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        cmd = bridge._cmd_queue.get(timeout=min(0.5, remaining))
+                        with bridge._lock:
+                            bridge._last_poll_ts = time.monotonic()
+                        self._send_json(200, cmd)
+                        return
+                    except queue.Empty:
+                        continue
+
+                self._send_json(200, {"action": "noop"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if not self.path.startswith("/ack"):
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw = self.rfile.read(length) if length > 0 else b"{}"
+                    data = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    self._send_json(400, {"error": "invalid_json"})
+                    return
+
+                cmd_id = data.get("id")
+                with bridge._lock:
+                    bridge._last_poll_ts = time.monotonic()
+                    entry = bridge._pending_acks.get(cmd_id)
+                if entry is not None:
+                    ev, holder = entry
+                    holder.update(data)
+                    ev.set()
+                self._send_json(200, {"ok": True})
+
+        try:
+            ThreadingHTTPServer.allow_reuse_address = True
+            server = ThreadingHTTPServer((self.host, self.port), _Handler)
+            server.daemon_threads = True
+            self.port = int(server.server_address[1])
+            self._server = server
+            self._thread = threading.Thread(
+                target=server.serve_forever,
+                name="hand-mpris-tab-bridge",
+                daemon=True,
+            )
+            self._thread.start()
+            logger.info("Browser tab bridge listening on http://%s:%d", self.host, self.port)
+            return True
+        except OSError as exc:
+            logger.warning("Could not start browser tab bridge on port %d: %s", self.port, exc)
+            return False
+
+    def send_command(
+        self,
+        action: str,
+        payload: dict[str, Any] | None = None,
+        timeout: float = 2.5,
+    ) -> dict[str, Any] | None:
+        if not self.is_extension_connected:
+            return None
+
+        with self._lock:
+            self._cmd_seq += 1
+            cmd_id = self._cmd_seq
+            ev = threading.Event()
+            holder: dict[str, Any] = {}
+            self._pending_acks[cmd_id] = (ev, holder)
+
+        msg = {"id": cmd_id, "action": action}
+        if payload:
+            msg.update(payload)
+        self._cmd_queue.put(msg)
+
+        try:
+            if ev.wait(timeout=timeout):
+                return holder
+            return None
+        finally:
+            with self._lock:
+                self._pending_acks.pop(cmd_id, None)
+
+    def stop(self) -> None:
+        self._stopping = True
+        server = self._server
+        self._server = None
+        if server is not None:
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+
+class ManagedTabManager:
+    """Opens YouTube URLs and closes ONLY the exact last opened tab/window."""
+
+    def __init__(
+        self,
+        bridge: BrowserTabBridge | None = None,
+        which: Callable[[str], str | None] = shutil.which,
+        popen: Callable[..., Any] = subprocess.Popen,
+    ) -> None:
+        self._bridge = bridge if bridge is not None else BrowserTabBridge()
+        self._which = which
+        self._popen = popen
+        self._lock = threading.Lock()
+        self._last_mode: str = ""  # "extension" | "managed" | "external"
+        self._last_proc: subprocess.Popen[Any] | None = None
+        self._last_profile_dir: Path | None = None
+        self._stale_profile_dirs: list[Path] = []
+
+    @property
+    def bridge(self) -> BrowserTabBridge:
+        return self._bridge
+
+    @property
+    def is_extension_connected(self) -> bool:
+        return self._bridge.is_extension_connected
+
+    def start_bridge(self) -> bool:
+        return self._bridge.start()
+
+    def stop(self) -> None:
+        self._bridge.stop()
+        self._cleanup_stale_profiles()
+
+    def open_url(self, url: str, browser_cmd: str = "") -> TabActionResult:
+        """Open URL via connected extension (exact tab) or managed browser fallback."""
+        # Tier 1: Companion browser extension (opens real tab in existing browser window)
+        if self._bridge.is_extension_connected:
+            ack = self._bridge.send_command("open", {"url": url}, timeout=2.5)
+            if ack and ack.get("ok"):
+                with self._lock:
+                    self._last_mode = "extension"
+                browser_name = self._bridge.extension_browser or "Browser Extension"
+                return TabActionResult(
+                    ok=True,
+                    status="opened",
+                    mode="extension",
+                    detail=browser_name,
+                )
+
+        # Tier 2: Managed isolated browser window so 2-finger close targets ONLY this window
+        cmd = browser_cmd.strip()
+        resolved = self._which(cmd) if cmd else None
+
+        # If "System Default" was selected, try detecting Chrome or Firefox for managed control
+        if not resolved and not cmd:
+            for candidate in ("google-chrome", "chromium", "firefox", "brave-browser"):
+                found = self._which(candidate)
+                if found:
+                    cmd = candidate
+                    resolved = found
+                    break
+
+        if resolved and cmd in _CHROMIUM_BINARIES:
+            return self._launch_managed_chromium(resolved, cmd, url)
+        if resolved and cmd in _FIREFOX_BINARIES:
+            return self._launch_managed_firefox(resolved, cmd, url)
+
+        # Tier 3: Generic fallback (xdg-open / other browser)
+        if resolved:
+            launch_argv = [resolved, url]
+            used_name = cmd
+        else:
+            xdg = self._which("xdg-open")
+            if not xdg:
+                return TabActionResult(
+                    ok=False,
+                    status="error",
+                    mode="external",
+                    detail="No browser or xdg-open available",
+                )
+            launch_argv = [xdg, url]
+            used_name = "System Default"
+
+        try:
+            self._popen(
+                launch_argv,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            with self._lock:
+                self._last_mode = "external"
+            return TabActionResult(
+                ok=True,
+                status="opened",
+                mode="external",
+                detail=used_name,
+            )
+        except Exception as exc:
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="external",
+                detail=f"Failed to open {used_name}: {exc}",
+            )
+
+    def _launch_managed_chromium(
+        self, resolved: str, name: str, url: str
+    ) -> TabActionResult:
+        profile_dir = Path(tempfile.mkdtemp(prefix="hand-mpris-yt-"))
+        argv = [
+            resolved,
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+            url,
+        ]
+        try:
+            proc = self._popen(
+                argv,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._record_managed_proc(proc, profile_dir)
+            return TabActionResult(
+                ok=True,
+                status="opened",
+                mode="managed",
+                detail=f"{name} (managed)",
+            )
+        except Exception as exc:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="managed",
+                detail=f"Failed to launch {name}: {exc}",
+            )
+
+    def _launch_managed_firefox(
+        self, resolved: str, name: str, url: str
+    ) -> TabActionResult:
+        profile_dir = Path(tempfile.mkdtemp(prefix="hand-mpris-yt-"))
+        argv = [
+            resolved,
+            "--no-remote",
+            "-profile",
+            str(profile_dir),
+            url,
+        ]
+        try:
+            proc = self._popen(
+                argv,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._record_managed_proc(proc, profile_dir)
+            return TabActionResult(
+                ok=True,
+                status="opened",
+                mode="managed",
+                detail=f"{name} (managed)",
+            )
+        except Exception as exc:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="managed",
+                detail=f"Failed to launch {name}: {exc}",
+            )
+
+    def _record_managed_proc(
+        self, proc: subprocess.Popen[Any], profile_dir: Path
+    ) -> None:
+        with self._lock:
+            if self._last_profile_dir is not None:
+                self._stale_profile_dirs.append(self._last_profile_dir)
+            self._last_mode = "managed"
+            self._last_proc = proc
+            self._last_profile_dir = profile_dir
+
+    def close_last_tab(self) -> TabActionResult:
+        """Close ONLY the specific tab/window opened by the last voice search.
+
+        Does nothing if it is already closed or if no tab has been opened.
+        """
+        with self._lock:
+            mode = self._last_mode
+            proc = self._last_proc
+            profile_dir = self._last_profile_dir
+
+        if mode == "extension":
+            if not self._bridge.is_extension_connected:
+                return TabActionResult(
+                    ok=False,
+                    status="error",
+                    mode="extension",
+                    detail="Browser extension disconnected",
+                )
+            ack = self._bridge.send_command("close", timeout=2.5)
+            if not ack:
+                return TabActionResult(
+                    ok=False,
+                    status="error",
+                    mode="extension",
+                    detail="Browser extension did not respond",
+                )
+            status = str(ack.get("status", "already_closed"))
+            if status == "closed":
+                return TabActionResult(
+                    ok=True,
+                    status="closed",
+                    mode="extension",
+                    detail="Closed last YouTube tab",
+                )
+            return TabActionResult(
+                ok=True,
+                status="already_closed",
+                mode="extension",
+                detail="YouTube tab already closed",
+            )
+
+        if mode == "managed":
+            if proc is None or proc.poll() is not None:
+                with self._lock:
+                    self._last_proc = None
+                    self._last_profile_dir = None
+                if profile_dir is not None:
+                    shutil.rmtree(profile_dir, ignore_errors=True)
+                return TabActionResult(
+                    ok=True,
+                    status="already_closed",
+                    mode="managed",
+                    detail="YouTube tab already closed",
+                )
+
+            try:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+            except Exception as exc:
+                logger.warning("Failed to close managed browser window: %s", exc)
+            finally:
+                with self._lock:
+                    self._last_proc = None
+                    self._last_profile_dir = None
+                if profile_dir is not None:
+                    shutil.rmtree(profile_dir, ignore_errors=True)
+
+            return TabActionResult(
+                ok=True,
+                status="closed",
+                mode="managed",
+                detail="Closed last YouTube window",
+            )
+
+        return TabActionResult(
+            ok=True,
+            status="none",
+            mode=mode or "none",
+            detail="No YouTube tab to close",
+        )
+
+    def _cleanup_stale_profiles(self) -> None:
+        with self._lock:
+            dirs = list(self._stale_profile_dirs)
+            self._stale_profile_dirs.clear()
+        for path in dirs:
+            shutil.rmtree(path, ignore_errors=True)

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hand MPRIS
+Comment=Control Linux MPRIS media players using webcam hand gestures
+Exec=hand-mpris
+Icon=io.github.handmpris.Controller
+Terminal=false
+Categories=AudioVideo;Utility;
+StartupWMClass=io.github.handmpris.Controller

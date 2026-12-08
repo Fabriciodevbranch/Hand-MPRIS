@@ -1,0 +1,133 @@
+"""Configuration dataclass and JSON persistence for Hand MPRIS."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+
+def default_config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "hand-mpris" / "config.json"
+
+
+def default_model_path() -> Path:
+    """Locate the bundled MediaPipe hand_landmarker.task model."""
+    # Check relative to project root (src/hand_mpris/config.py -> ../../assets)
+    project_root = Path(__file__).resolve().parents[2]
+    candidate = project_root / "assets" / "hand_landmarker.task"
+    if candidate.exists():
+        return candidate
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base / "hand-mpris" / "hand_landmarker.task"
+
+
+@dataclass
+class AppConfig:
+    """User-configurable settings for camera, sensitivity, and MPRIS control."""
+
+    # Service & camera
+    service_enabled: bool = False
+    camera_device: str = ""  # e.g., "/dev/video2" or "" for auto-select first available
+    mirror_video: bool = True
+    show_preview: bool = True
+    frame_width: int = 640
+    frame_height: int = 480
+    target_fps: int = 30
+
+    # Sensitivity settings (0.1 = least sensitive / requires larger motion, 1.0 = most sensitive)
+    swipe_sensitivity: float = 0.55
+    volume_sensitivity: float = 0.60
+    volume_step_percent: int = 5  # 2..15% per continuous step
+    pose_responsiveness: float = 0.65  # Higher = fewer debounce frames for Open/Close
+    swipe_cooldown_sec: float = 0.90  # Cooldown after Left/Right swipe to prevent return bounce
+
+    # Gesture guards
+    entry_grace_sec: float = 0.30
+    open_close_window_sec: float = 1.00
+    bottom_edge_guard: float = 0.85  # Ignore downward motion below 85% frame height
+    require_open_for_motion: bool = True
+
+    # Media control
+    preferred_player: str = ""  # Empty = auto-pick playing/active player
+    fallback_system_volume: bool = True
+
+    # Experimental: One-finger voice search -> YouTube playback in chosen browser
+    experimental_voice_search: bool = False  # Disabled by default; opt-in via config UI
+    voice_browser: str = ""  # Browser command (e.g. "google-chrome", "firefox") or "" for default
+    voice_language: str = "en-US"  # BCP-47 speech recognition locale (when auto-detect is OFF)
+    voice_auto_language: bool = False  # Optional local Whisper auto-language detection (OFF by default)
+    voice_whisper_model: str = "base"  # "base" (fast) or "small" (accurate)
+
+    def clamp(self) -> "AppConfig":
+        """Ensure all numeric values stay within safe operational bounds."""
+        self.swipe_sensitivity = max(0.1, min(1.0, float(self.swipe_sensitivity)))
+        self.volume_sensitivity = max(0.1, min(1.0, float(self.volume_sensitivity)))
+        self.volume_step_percent = max(2, min(15, int(round(self.volume_step_percent))))
+        self.pose_responsiveness = max(0.1, min(1.0, float(self.pose_responsiveness)))
+        self.swipe_cooldown_sec = max(0.3, min(2.0, float(self.swipe_cooldown_sec)))
+        self.entry_grace_sec = max(0.0, min(1.0, float(self.entry_grace_sec)))
+        self.open_close_window_sec = max(0.4, min(2.5, float(self.open_close_window_sec)))
+        self.bottom_edge_guard = max(0.65, min(0.98, float(self.bottom_edge_guard)))
+        self.frame_width = max(320, min(1920, int(self.frame_width)))
+        self.frame_height = max(240, min(1080, int(self.frame_height)))
+        self.target_fps = max(10, min(60, int(self.target_fps)))
+        if self.voice_whisper_model not in ("base", "small"):
+            self.voice_whisper_model = "base"
+        return self
+
+    # Derived thresholds computed from intuitive 0.1..1.0 sensitivity sliders
+    @property
+    def swipe_threshold_palm_units(self) -> float:
+        """Normalized palm-size displacement required to trigger a left/right slide.
+        Higher sensitivity -> smaller required displacement.
+        """
+        # sensitivity 0.1 -> 1.35 palm lengths, sensitivity 1.0 -> 0.40 palm lengths
+        return 1.35 - ((self.swipe_sensitivity - 0.1) / 0.9) * 0.95
+
+    @property
+    def volume_step_palm_units(self) -> float:
+        """Normalized vertical palm displacement per continuous volume step.
+        Higher sensitivity -> smaller vertical travel per volume step.
+        """
+        # sensitivity 0.1 -> 0.60 palm lengths, sensitivity 1.0 -> 0.14 palm lengths
+        return 0.60 - ((self.volume_sensitivity - 0.1) / 0.9) * 0.46
+
+    @property
+    def pose_debounce_frames(self) -> int:
+        """Consecutive frames needed to confirm OPEN/CLOSED pose.
+        Higher responsiveness -> fewer frames (6 down to 2).
+        """
+        frames = round(6 - ((self.pose_responsiveness - 0.1) / 0.9) * 4)
+        return max(2, min(6, int(frames)))
+
+    def save(self, path: Path | None = None) -> Path:
+        target = path or default_config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.clamp()
+        with target.open("w", encoding="utf-8") as fh:
+            json.dump(asdict(self), fh, indent=2)
+        return target
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "AppConfig":
+        target = path or default_config_path()
+        if not target.exists():
+            return cls().clamp()
+        try:
+            with target.open("r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return cls().clamp()
+        if not isinstance(raw, dict):
+            return cls().clamp()
+        valid_names = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in raw.items() if k in valid_names}
+        try:
+            return cls(**filtered).clamp()
+        except TypeError:
+            return cls().clamp()
