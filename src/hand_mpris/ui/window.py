@@ -771,6 +771,10 @@ class HandMprisWindow(Adw.ApplicationWindow):
             application_icon="io.github.handmpris.Controller",
             developer_name="Fabricio Henrique",
             version=__version__,
+            copyright="© 2026 Fabricio Henrique",
+            license_type=Gtk.License.MIT_X11,
+            website="https://github.com/Fabriciodevbranch/Hand-MPRIS",
+            issue_url="https://github.com/Fabriciodevbranch/Hand-MPRIS/issues",
             developers=[
                 "Fabricio Henrique — Architect of questionable ideas, fueled by caffeine, chaos, and an alarming amount of free time"
             ],

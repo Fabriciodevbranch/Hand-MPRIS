@@ -259,3 +259,16 @@ Once loaded and Experimental Voice Search is enabled, the **Background Tab Contr
 ```bash
 .venv/bin/pytest -v
 ```
+
+---
+
+## Architecture Diagram
+
+An editable draw.io diagram of the full architecture is available in [`docs/architecture.drawio`](docs/architecture.drawio).
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+

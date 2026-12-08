@@ -7,6 +7,10 @@ name = "hand-mpris"
 version = "0.1.0"
 description = "Control Linux MPRIS media players using webcam hand gestures with a Lavender GTK4 UI."
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Fabricio Henrique", email = "fabricio.henrique4@gmail.com" },
+]
 requires-python = ">=3.11"
 dependencies = [
     "mediapipe>=0.10.14",
@@ -24,6 +28,10 @@ dev = [
 
 [project.scripts]
 hand-mpris = "hand_mpris.main:main"
+
+[project.urls]
+Repository = "https://github.com/Fabriciodevbranch/Hand-MPRIS"
+Issues = "https://github.com/Fabriciodevbranch/Hand-MPRIS/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
