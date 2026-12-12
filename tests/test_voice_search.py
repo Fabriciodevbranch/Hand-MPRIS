@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
 
+import hand_mpris.voice_search as voice_search
 from hand_mpris.voice_search import (
+    VoiceSearchController,
     list_browsers,
     open_url_in_browser,
     parse_youtube_search_html,
@@ -70,3 +73,29 @@ def test_open_url_in_browser_uses_configured_browser() -> None:
     assert ok is True
     assert used == "firefox"
     assert launched == [["/usr/bin/firefox", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"]]
+
+
+def test_media_callback_exception_reports_failure(monkeypatch) -> None:
+    class Recorder:
+        sample_rate = 16000
+
+        def stop(self):
+            return b"audio"
+
+    monkeypatch.setattr(voice_search, "transcribe_pcm", lambda *args, **kwargs: ("pause", ""))
+    controller = VoiceSearchController(recorder=Recorder())
+    completed = threading.Event()
+    results = []
+
+    def fail(_action):
+        raise TimeoutError("MPRIS timed out")
+
+    def complete(result):
+        results.append(result)
+        completed.set()
+
+    controller.stop_and_search_async("", "en", on_media_command=fail, on_complete=complete)
+    assert completed.wait(2)
+    assert results[0].ok is False
+    assert results[0].transcript == "pause"
+    assert "MPRIS timed out" in results[0].detail

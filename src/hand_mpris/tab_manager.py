@@ -71,10 +71,12 @@ class BrowserTabBridge:
         self.port = port
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
-        self._cmd_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._cmd_queues: dict[str, queue.Queue[dict[str, Any]]] = {}
+        self._instance_polls: dict[str, float] = {}
+        self._extension_instance: str = ""
         self._lock = threading.Lock()
         self._cmd_seq = 0
-        self._pending_acks: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
+        self._pending_acks: dict[int, tuple[threading.Event, dict[str, Any], str]] = {}
         self._last_poll_ts: float = 0.0
         self._extension_browser: str = ""
         self._extension_version: str = ""
@@ -135,7 +137,7 @@ class BrowserTabBridge:
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header(
                     "Access-Control-Allow-Headers",
-                    "Content-Type, X-Browser, X-Ext-Version, X-Spotify-Web",
+                    "Content-Type, X-Browser, X-Ext-Version, X-Spotify-Web, X-Instance-ID",
                 )
                 self.end_headers()
 
@@ -150,8 +152,15 @@ class BrowserTabBridge:
                 browser_hdr = self.headers.get("X-Browser", "").strip()
                 ext_ver_hdr = self.headers.get("X-Ext-Version", "").strip()
                 spotify_hdr = self.headers.get("X-Spotify-Web", "").strip()
+                instance = self.headers.get("X-Instance-ID", "").strip()
+                if not instance:
+                    self._send_json(200, {"action": "noop"})
+                    return
                 with bridge._lock:
                     bridge._last_poll_ts = time.monotonic()
+                    bridge._instance_polls[instance] = bridge._last_poll_ts
+                    bridge._extension_instance = instance
+                    cmd_queue = bridge._cmd_queues.setdefault(instance, queue.Queue())
                     if browser_hdr:
                         bridge._extension_browser = browser_hdr
                     bridge._extension_version = ext_ver_hdr
@@ -163,9 +172,12 @@ class BrowserTabBridge:
                     if remaining <= 0:
                         break
                     try:
-                        cmd = bridge._cmd_queue.get(timeout=min(0.5, remaining))
+                        cmd = cmd_queue.get(timeout=min(0.5, remaining))
                         with bridge._lock:
                             bridge._last_poll_ts = time.monotonic()
+                            bridge._instance_polls[instance] = bridge._last_poll_ts
+                            if cmd["id"] not in bridge._pending_acks:
+                                continue
                         self._send_json(200, cmd)
                         return
                     except queue.Empty:
@@ -186,12 +198,14 @@ class BrowserTabBridge:
                     return
 
                 cmd_id = data.get("id")
+                instance = self.headers.get("X-Instance-ID", "").strip()
                 with bridge._lock:
                     bridge._last_poll_ts = time.monotonic()
                     entry = bridge._pending_acks.get(cmd_id)
-                if entry is not None:
-                    ev, holder = entry
+                if entry is not None and entry[2] == instance:
+                    ev, holder, _ = entry
                     holder.update(data)
+                    holder["instanceId"] = instance
                     ev.set()
                 self._send_json(200, {"ok": True})
 
@@ -218,21 +232,30 @@ class BrowserTabBridge:
         action: str,
         payload: dict[str, Any] | None = None,
         timeout: float = 2.5,
+        instance_id: str | None = None,
     ) -> dict[str, Any] | None:
         if not self.is_extension_connected:
             return None
 
         with self._lock:
+            instance = instance_id or self._extension_instance
+            if (
+                not instance
+                or time.monotonic() - self._instance_polls.get(instance, 0.0)
+                >= self._CONNECTED_TTL_SEC
+            ):
+                return None
             self._cmd_seq += 1
             cmd_id = self._cmd_seq
             ev = threading.Event()
             holder: dict[str, Any] = {}
-            self._pending_acks[cmd_id] = (ev, holder)
+            self._pending_acks[cmd_id] = (ev, holder, instance)
+            cmd_queue = self._cmd_queues.setdefault(instance, queue.Queue())
 
         msg = {"id": cmd_id, "action": action}
         if payload:
             msg.update(payload)
-        self._cmd_queue.put(msg)
+        cmd_queue.put(msg)
 
         try:
             if ev.wait(timeout=timeout):
@@ -270,6 +293,7 @@ class ManagedTabManager:
         self._which = which
         self._popen = popen
         self._lock = threading.Lock()
+        self._close_lock = threading.Lock()
         # FILO stack entries: (mode, tab_id_or_proc, profile_dir_or_none)
         self._tab_stack: list[tuple[str, Any, Path | None]] = []
         self._stale_profile_dirs: list[Path] = []
@@ -336,16 +360,19 @@ class ManagedTabManager:
             ack = self._bridge.send_command("open", {"url": url}, timeout=2.5)
             if ack and ack.get("ok"):
                 tab_id = ack.get("tabId")
-                tab_id_int = int(tab_id) if isinstance(tab_id, int) else None
+                instance_id = ack.get("instanceId")
+                if not isinstance(tab_id, int) or not isinstance(instance_id, str) or not instance_id:
+                    return TabActionResult(False, "error", "extension", "Invalid extension acknowledgement")
+                tab_id_int = int(tab_id)
                 with self._lock:
                     # Deduplicate same tab_id if ever reused, then push to FILO top
                     if tab_id_int is not None:
                         self._tab_stack = [
                             e
                             for e in self._tab_stack
-                            if not (e[0] == "extension" and e[1] == tab_id_int)
+                            if not (e[0] == "extension" and e[1] == (instance_id, tab_id_int))
                         ]
-                    self._tab_stack.append(("extension", tab_id_int, None))
+                    self._tab_stack.append(("extension", (instance_id, tab_id_int), None))
                 browser_name = self._bridge.extension_browser or "Browser Extension"
                 return TabActionResult(
                     ok=True,
@@ -490,6 +517,10 @@ class ManagedTabManager:
         Skips tabs/windows already closed manually and never touches tabs
         opened outside this application.
         """
+        with self._close_lock:
+            return self._close_last_tab()
+
+    def _close_last_tab(self) -> TabActionResult:
         had_entries = False
         last_mode = "none"
 
@@ -498,7 +529,10 @@ class ManagedTabManager:
                 if not self._tab_stack:
                     break
                 had_entries = True
-                mode, proc, profile_dir = self._tab_stack.pop()
+                entry = self._tab_stack[-1]
+                mode, proc, profile_dir = entry
+                if mode != "extension":
+                    self._tab_stack.pop()
                 last_mode = mode
 
             if mode == "extension":
@@ -510,8 +544,10 @@ class ManagedTabManager:
                         detail="Browser extension disconnected",
                     )
                 # Send explicit tabId from Python's authoritative FILO stack when available
-                payload = {"tabId": proc} if isinstance(proc, int) else None
-                ack = self._bridge.send_command("close", payload=payload, timeout=2.5)
+                instance_id, tab_id = proc
+                ack = self._bridge.send_command(
+                    "close", payload={"tabId": tab_id}, timeout=2.5, instance_id=instance_id
+                )
                 if not ack:
                     return TabActionResult(
                         ok=False,
@@ -519,7 +555,15 @@ class ManagedTabManager:
                         mode="extension",
                         detail="Browser extension did not respond",
                     )
-                status = str(ack.get("status", "already_closed"))
+                status = str(ack.get("status", "error"))
+                if not ack.get("ok") or status not in ("closed", "already_closed"):
+                    return TabActionResult(
+                        False, "error", "extension",
+                        str(ack.get("detail") or ack.get("error") or "Browser extension could not close tab"),
+                    )
+                with self._lock:
+                    if entry in self._tab_stack:
+                        self._tab_stack.remove(entry)
                 if status == "closed":
                     remaining = self.stack_size
                     rem_suffix = f" ({remaining} left)" if remaining > 0 else ""
@@ -529,13 +573,6 @@ class ManagedTabManager:
                         mode="extension",
                         detail=f"Closed app tab{rem_suffix}",
                     )
-                # If we sent an explicit tabId and that single tab was already closed,
-                # DO NOT wipe the rest of the stack — simply keep popping the next FILO tab!
-                if not isinstance(proc, int):
-                    with self._lock:
-                        self._tab_stack = [
-                            entry for entry in self._tab_stack if entry[0] != "extension"
-                        ]
                 continue
 
             if mode == "managed":

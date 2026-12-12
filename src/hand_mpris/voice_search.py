@@ -486,9 +486,13 @@ class VoiceSearchController:
             if cmd.intent == VoiceIntent.MEDIA_CONTROL and on_media_command is not None:
                 if on_status:
                     on_status(f"{lang_prefix}MPRIS: {cmd.media_action}…")
-                mpris_res = on_media_command(cmd.media_action)
-                ok = bool(getattr(mpris_res, "ok", True))
-                mpris_detail = str(getattr(mpris_res, "detail", cmd.media_action))
+                try:
+                    mpris_res = on_media_command(cmd.media_action)
+                    ok = bool(getattr(mpris_res, "ok", True))
+                    mpris_detail = str(getattr(mpris_res, "detail", cmd.media_action))
+                except Exception as exc:
+                    ok = False
+                    mpris_detail = str(exc) or "Media command failed"
                 res = VoiceSearchResult(
                     ok=ok,
                     transcript=text,

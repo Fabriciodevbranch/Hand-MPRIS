@@ -112,7 +112,7 @@ def test_extension_bridge_filo_stack_closes_only_app_tabs_in_lifo_order() -> Non
             try:
                 req = urllib.request.Request(
                     f"{base}/poll",
-                    headers={"X-Browser": "Chrome", "X-Ext-Version": "0.2.0"},
+                    headers={"X-Browser": "Chrome", "X-Ext-Version": "0.2.0", "X-Instance-ID": "chrome"},
                 )
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     cmd = json.loads(resp.read().decode("utf-8"))
@@ -161,7 +161,7 @@ def test_extension_bridge_filo_stack_closes_only_app_tabs_in_lifo_order() -> Non
             post_req = urllib.request.Request(
                 f"{base}/ack",
                 data=json.dumps(ack).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "X-Instance-ID": "chrome"},
                 method="POST",
             )
             urllib.request.urlopen(post_req, timeout=2.0).read()
@@ -227,6 +227,7 @@ def test_extension_bridge_spotify_web_connect_media_fallback() -> None:
                         "X-Browser": "Chrome",
                         "X-Ext-Version": "0.2.1",
                         "X-Spotify-Web": "1",
+                        "X-Instance-ID": "chrome",
                     },
                 )
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
@@ -246,7 +247,7 @@ def test_extension_bridge_spotify_web_connect_media_fallback() -> None:
                 post_req = urllib.request.Request(
                     f"{base}/ack",
                     data=json.dumps(ack).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "X-Instance-ID": "chrome"},
                     method="POST",
                 )
                 urllib.request.urlopen(post_req, timeout=2.0).read()
@@ -288,4 +289,89 @@ def test_extension_bridge_spotify_web_connect_media_fallback() -> None:
         stop_sim.set()
         mgr.stop()
         t.join(timeout=2.0)
+
+
+def test_extension_close_retains_entry_on_disconnect_timeout_and_error() -> None:
+    bridge = BrowserTabBridge(port=0)
+    mgr = ManagedTabManager(bridge=bridge)
+    mgr._tab_stack.append(("extension", ("chrome", 42), None))
+
+    assert not mgr.close_last_tab().ok
+    assert mgr.stack_size == 1
+
+    bridge._last_poll_ts = time.monotonic()
+    bridge.send_command = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    assert not mgr.close_last_tab().ok
+    assert mgr.stack_size == 1
+
+    bridge.send_command = lambda *args, **kwargs: {"ok": False, "status": "error"}  # type: ignore[method-assign]
+    assert not mgr.close_last_tab().ok
+    assert mgr.stack_size == 1
+
+    bridge.send_command = lambda *args, **kwargs: {"ok": True, "status": "closed"}  # type: ignore[method-assign]
+    assert mgr.close_last_tab().status == "closed"
+    assert mgr.stack_size == 0
+
+
+def test_bridge_routes_commands_to_owning_extension() -> None:
+    bridge = BrowserTabBridge(port=0)
+    bridge._POLL_HOLD_SEC = 0.3
+    assert bridge.start()
+    base = f"http://127.0.0.1:{bridge.port}"
+
+    def poll(instance: str) -> dict:
+        req = urllib.request.Request(f"{base}/poll", headers={"X-Instance-ID": instance})
+        with urllib.request.urlopen(req, timeout=2) as response:
+            return json.load(response)
+
+    try:
+        poll("chrome")
+        poll("firefox")
+        result: list[dict | None] = []
+        sender = threading.Thread(
+            target=lambda: result.append(bridge.send_command("close", {"tabId": 10}, timeout=2, instance_id="chrome"))
+        )
+        sender.start()
+        assert poll("firefox")["action"] == "noop"
+        cmd = poll("chrome")
+        assert cmd["action"] == "close"
+        assert cmd["tabId"] == 10
+        ack = json.dumps({"id": cmd["id"], "ok": True, "status": "closed"}).encode()
+        wrong = urllib.request.Request(
+            f"{base}/ack", data=ack,
+            headers={"Content-Type": "application/json", "X-Instance-ID": "firefox"},
+        )
+        urllib.request.urlopen(wrong, timeout=2).close()
+        assert sender.is_alive()
+        right = urllib.request.Request(
+            f"{base}/ack", data=ack,
+            headers={"Content-Type": "application/json", "X-Instance-ID": "chrome"},
+        )
+        urllib.request.urlopen(right, timeout=2).close()
+        sender.join(timeout=2)
+        assert result[0]["instanceId"] == "chrome"
+    finally:
+        bridge.stop()
+
+
+def test_identical_tab_ids_in_different_instances_are_tracked_separately() -> None:
+    bridge = BrowserTabBridge(port=0)
+    bridge._last_poll_ts = time.monotonic()
+    mgr = ManagedTabManager(bridge=bridge)
+    owners = iter(("chrome", "firefox"))
+    closed: list[tuple[str, int]] = []
+
+    def send(action, payload=None, timeout=2.5, instance_id=None):
+        if action == "open":
+            return {"ok": True, "tabId": 10, "instanceId": next(owners)}
+        closed.append((instance_id, payload["tabId"]))
+        return {"ok": True, "status": "closed"}
+
+    bridge.send_command = send  # type: ignore[method-assign]
+    assert mgr.open_url("https://example.com").ok
+    assert mgr.open_url("https://example.org").ok
+    assert mgr.stack_size == 2
+    assert mgr.close_last_tab().ok
+    assert mgr.close_last_tab().ok
+    assert closed == [("firefox", 10), ("chrome", 10)]
 
