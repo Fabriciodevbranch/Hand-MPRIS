@@ -131,3 +131,8 @@ def test_resolve_web_search_google_and_duckduckgo() -> None:
     d = resolve_web_search("python gtk4", engine="duckduckgo")
     assert d.url == "https://duckduckgo.com/?q=python+gtk4"
     assert d.source == "DuckDuckGo"
+
+
+def test_resolve_website_subdomains_and_multipart_suffixes() -> None:
+    for domain in ("g1.globo.com", "google.co.uk", "a.b.example.com/path"):
+        assert resolve_website(domain, allow_live_lookup=False).url == f"https://{domain}"

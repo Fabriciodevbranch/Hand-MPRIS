@@ -36,7 +36,7 @@ DEFAULT_MUSIC_PLATFORMS: tuple[tuple[str, str], ...] = (
 )
 
 _DOMAIN_RE = re.compile(
-    r"^(?:https?://)?(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"^(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z]{2,})(?:/[^\s]*)?$",
     re.IGNORECASE,
 )

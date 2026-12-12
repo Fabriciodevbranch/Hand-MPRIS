@@ -85,9 +85,14 @@ _SOLO_MEDIA_COMMANDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
 # Precomputed lookup table: normalized phrase -> media_action
 _MEDIA_LOOKUP: dict[str, str] = {
-    phrase: action
+    _strip_accents(phrase).lower(): action
     for action, phrases in _SOLO_MEDIA_COMMANDS.items()
     for phrase in phrases
 }
@@ -139,19 +144,19 @@ _PLATFORM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 # Action verb regexes (ordered from most specific to general)
 _SEARCH_VERB_RE = re.compile(
-    r"^(?:"
+    r"^(?:(?:"
     r"search\s+for|search|google\s+for|google|look\s+up|find\s+info\s+about"
     r"|pesquisar\s+por|pesquisar\s+sobre|pesquisar|pesquisa\s+por|pesquisa"
     r"|buscar\s+por|buscar|procurar\s+por|procurar"
     r"|suche\s+nach|suchen|nachschlagen"
     r"|rechercher|chercher"
-    r"|検索して|検索|搜索|найти|поиск"
-    r")(?:\s+|$)(.*)$",
+    r"|найти|поиск"
+    r")(?:\s+|$)|(?:検索して|検索|搜索)\s*)(.*)$",
     re.IGNORECASE,
 )
 
 _OPEN_WEBSITE_VERB_RE = re.compile(
-    r"^(?:"
+    r"^(?:(?:"
     r"open\s+the\s+website|open\s+website|open\s+site|open\s+the|open|go\s+to|visit|navigate\s+to"
     r"|abrir\s+o\s+site|abrir\s+site|abrir\s+a\s+p[aá]gina|abrir\s+o|abrir\s+a|abrir"
     r"|abre\s+o\s+site|abre\s+o|abre\s+a|abre|abra\s+o|abra\s+a|abra"
@@ -159,25 +164,25 @@ _OPEN_WEBSITE_VERB_RE = re.compile(
     r"|abre\s+la\s+p[aá]gina|ir\s+a|visitar"
     r"|[oö]ffne\s+die\s+webseite|[oö]ffne|[oö]ffnen|gehe\s+zu"
     r"|ouvrir\s+le\s+site|ouvrir|aller\s+sur"
-    r"|開く|開いて|打开|открыть|открой"
-    r")(?:\s+|$)(.*)$",
+    r"|открыть|открой"
+    r")(?:\s+|$)|(?:開く|開いて|打开)\s*)(.*)$",
     re.IGNORECASE,
 )
 
 _WATCH_VIDEO_VERB_RE = re.compile(
-    r"^(?:"
+    r"^(?:(?:"
     r"watch\s+the\s+video|watch\s+video|watch"
     r"|assistir\s+o\s+v[ií]deo|assistir\s+v[ií]deo|assistir\s+a|assistir\s+o|assistir"
     r"|ver\s+o\s+v[ií]deo|ver\s+v[ií]deo|ver\s+el\s+v[ií]deo"
     r"|anschauen|video\s+abspielen"
     r"|regarder\s+la\s+vid[eé]o|regarder"
-    r"|動画を見る|看视频|смотреть"
-    r")(?:\s+|$)(.*)$",
+    r"|смотреть"
+    r")(?:\s+|$)|(?:動画を見る|看视频)\s*)(.*)$",
     re.IGNORECASE,
 )
 
 _PLAY_MUSIC_VERB_RE = re.compile(
-    r"^(?:"
+    r"^(?:(?:"
     r"play\s+the\s+song|play\s+song|play\s+music|play\s+me|play|listen\s+to|put\s+on"
     r"|tocar\s+a\s+m[uú]sica|tocar\s+m[uú]sica|tocar\s+o|tocar\s+a|tocar"
     r"|toca\s+a\s+m[uú]sica|toca\s+a|toca\s+o|toca"
@@ -186,8 +191,8 @@ _PLAY_MUSIC_VERB_RE = re.compile(
     r"|pon\s+la\s+canci[oó]n|pon|poner|escuchar|reproducir"
     r"|spiele|spiel|abspielen|h[oö]ren"
     r"|jouer|joue|[eé]couter"
-    r"|再生して|再生|流して|播放|включи|включить|поставь"
-    r")(?:\s+|$)(.*)$",
+    r"|включи|включить|поставь"
+    r")(?:\s+|$)|(?:再生して|再生|流して|播放)\s*)(.*)$",
     re.IGNORECASE,
 )
 
@@ -200,15 +205,10 @@ _VIDEO_CUE_RE = re.compile(
 
 # Direct domain / URL heuristic (e.g. "reddit.com", "g1.globo.com", "https://example.org")
 _DOMAIN_RE = re.compile(
-    r"^(?:https?://)?(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"^(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     r"(?:\.[a-z]{2,})(?:/[^\s]*)?$",
     re.IGNORECASE,
 )
-
-
-def _strip_accents(text: str) -> str:
-    nfkd = unicodedata.normalize("NFKD", text)
-    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
 def _clean_text(text: str) -> str:

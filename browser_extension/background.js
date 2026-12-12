@@ -8,11 +8,22 @@
 const BRIDGE_BASE = "http://127.0.0.1:38471";
 const EXT_VERSION = "0.2.1";
 const STORAGE_KEY = "handMprisOpenedTabStack";
+const INSTANCE_KEY = "handMprisInstanceId";
 const SPOTIFY_URL_PATTERN = "https://open.spotify.com/*";
 const api = globalThis.browser || globalThis.chrome;
 
 let polling = false;
 let fallbackStack = [];
+let instanceId = "";
+
+async function getInstanceId() {
+  if (!instanceId) {
+    const data = await api.storage.local.get(INSTANCE_KEY);
+    instanceId = data[INSTANCE_KEY] || crypto.randomUUID();
+    if (!data[INSTANCE_KEY]) await api.storage.local.set({ [INSTANCE_KEY]: instanceId });
+  }
+  return instanceId;
+}
 
 function detectBrowserName() {
   const ua = (navigator.userAgent || "").toLowerCase();
@@ -82,8 +93,8 @@ function executeSpotifyWebControl(action) {
       return { ok: false, status: "no_controls", detail: "Spotify Web player controls not found" };
     }
     const label = getLabel(playPauseBtn);
-    const isPlaying = /\b(pause|pausar|pausieren|mettre en pause|detener|一時停止|暂停|пауза)\b/i.test(label);
-    const isPaused = /\b(play|tocar|reproduzir|reproducir|abspielen|lecture|再生|播放|воспроизвести)\b/i.test(label);
+    const isPlaying = /\b(pause|pausar|pausieren|mettre en pause|detener)\b|一時停止|暂停|пауза/i.test(label);
+    const isPaused = /\b(play|tocar|reproduzir|reproducir|abspielen|lecture)\b|再生|播放|воспроизвести/i.test(label);
 
     if (action === "play") {
       if (isPlaying && !isPaused) {
@@ -179,7 +190,7 @@ async function sendAck(payload) {
   try {
     await fetch(`${BRIDGE_BASE}/ack`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Instance-ID": await getInstanceId() },
       body: JSON.stringify(payload),
     });
   } catch (_err) {
@@ -226,12 +237,36 @@ async function handleCommand(cmd) {
     if (typeof cmd.tabId === "number") {
       const targetId = cmd.tabId;
       const stack = await getTabStack();
+      if (!stack.includes(targetId)) {
+        await sendAck({ id: cmd.id, ok: true, status: "already_closed", tabId: targetId });
+        return;
+      }
       const nextStack = stack.filter((id) => id !== targetId);
-      // Persist updated stack BEFORE tabs.remove to avoid racing with onRemoved
-      await setTabStack(nextStack);
       try {
         await api.tabs.get(targetId);
+      } catch (err) {
+        try {
+          const tabs = await api.tabs.query({});
+          if (!tabs.some((tab) => tab.id === targetId)) {
+            await setTabStack(nextStack);
+            await sendAck({
+              id: cmd.id,
+              ok: true,
+              status: "already_closed",
+              tabId: targetId,
+              remaining: nextStack.length,
+            });
+            return;
+          }
+        } catch (_queryErr) {
+          // A failed lookup does not confirm that the tab was closed.
+        }
+        await sendAck({ id: cmd.id, ok: false, status: "error", error: String(err) });
+        return;
+      }
+      try {
         await api.tabs.remove(targetId);
+        await setTabStack(nextStack);
         await sendAck({
           id: cmd.id,
           ok: true,
@@ -239,14 +274,8 @@ async function handleCommand(cmd) {
           tabId: targetId,
           remaining: nextStack.length,
         });
-      } catch (_err) {
-        await sendAck({
-          id: cmd.id,
-          ok: true,
-          status: "already_closed",
-          tabId: targetId,
-          remaining: nextStack.length,
-        });
+      } catch (err) {
+        await sendAck({ id: cmd.id, ok: false, status: "error", error: String(err) });
       }
       return;
     }
@@ -297,6 +326,7 @@ async function pollLoop() {
             "X-Browser": browserName,
             "X-Ext-Version": EXT_VERSION,
             "X-Spotify-Web": spotifyTab ? "1" : "0",
+            "X-Instance-ID": await getInstanceId(),
           },
         });
         if (resp.ok) {

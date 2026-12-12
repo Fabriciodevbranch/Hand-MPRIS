@@ -101,8 +101,35 @@ def test_solo_mpris_voice_commands() -> None:
         ("aumentar volume", "volume_up"),
         ("volume down", "volume_down"),
         ("diminuir o volume", "volume_down"),
+        ("следующий", "next"),
+        ("предыдущий", "previous"),
+        ("音量上げて", "volume_up"),
+        ("音量下げて", "volume_down"),
     ]
     for phrase, expected_action in cases:
         cmd = parse_voice_command(phrase)
         assert cmd.intent == VoiceIntent.MEDIA_CONTROL, f"Failed for {phrase!r}"
         assert cmd.media_action == expected_action, f"Failed for {phrase!r}"
+
+
+def test_unspaced_cjk_verbs_and_latin_word_boundaries() -> None:
+    for phrase, intent, query in [
+        ("搜索天气", VoiceIntent.WEB_SEARCH, "天气"),
+        ("検索して天気", VoiceIntent.WEB_SEARCH, "天気"),
+        ("打开百度", VoiceIntent.OPEN_WEBSITE, "百度"),
+        ("開いて天気", VoiceIntent.OPEN_WEBSITE, "天気"),
+        ("看视频猫咪", VoiceIntent.PLAY_VIDEO, "猫咪"),
+        ("動画を見る猫", VoiceIntent.PLAY_VIDEO, "猫"),
+        ("播放周杰伦", VoiceIntent.PLAY_MUSIC, "周杰伦"),
+        ("再生して音楽", VoiceIntent.PLAY_MUSIC, "音楽"),
+        ("playful", VoiceIntent.PLAY_MUSIC, "playful"),
+    ]:
+        cmd = parse_voice_command(phrase)
+        assert (cmd.intent, cmd.query) == (intent, query)
+
+
+def test_subdomains_and_multipart_suffixes() -> None:
+    for domain in ("g1.globo.com", "google.co.uk", "https://a.b.example.com/path"):
+        for phrase in (domain, f"open {domain}"):
+            cmd = parse_voice_command(phrase)
+            assert (cmd.intent, cmd.query) == (VoiceIntent.OPEN_WEBSITE, domain)

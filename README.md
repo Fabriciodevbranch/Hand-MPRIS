@@ -90,7 +90,7 @@ flowchart LR
 4. **Voice & Tab Bridge Threads (`voice_search.py`, `whisper_stt.py`, `tab_manager.py`)**:
    - Recording streams raw 16 kHz mono 16-bit PCM in a lightweight reader thread and stops immediately when the finger closes.
    - Transcription (local `faster-whisper` or Google Web Speech) and YouTube lookup run in a background worker thread so video tracking never stalls.
-   - `BrowserTabBridge` serves a localhost-only HTTP long-poll server (`127.0.0.1:38471`) while Experimental Voice Search is active, communicating with `browser_extension/` to open and close exact background `tabId`s.
+   - `BrowserTabBridge` serves a localhost-only HTTP long-poll server (`127.0.0.1:38471`) while Experimental Voice Search is active, routing tab closures to the extension instance that opened each tab. Reload the companion extension after updating the application so it uses the matching bridge protocol.
 
 ### Project Structure
 
