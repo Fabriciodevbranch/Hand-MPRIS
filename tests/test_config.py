@@ -12,6 +12,8 @@ def test_config_roundtrip(tmp_path: Path) -> None:
     assert AppConfig().experimental_voice_search is False
     assert AppConfig().voice_auto_language is False
     assert AppConfig().voice_whisper_model == "base"
+    assert AppConfig().voice_default_music_service == "ytmusic"
+    assert AppConfig().voice_search_engine == "google"
     original = AppConfig(
         service_enabled=True,
         camera_device="/dev/video2",
@@ -26,6 +28,9 @@ def test_config_roundtrip(tmp_path: Path) -> None:
         voice_language="pt-BR",
         voice_auto_language=True,
         voice_whisper_model="small",
+        voice_default_music_service="youtube",
+        voice_search_engine="duckduckgo",
+        voice_site_shortcuts={"meu site": "https://example.org"},
     )
     original.save(cfg_file)
     loaded = AppConfig.load(cfg_file)

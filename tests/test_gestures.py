@@ -391,5 +391,14 @@ def test_two_fingers_emits_close_tab_once_and_closing_does_not_pause() -> None:
         t += 0.033
     assert close_fired == []
 
+    # Raising 2 fingers again immediately (starting inside cooldown and holding past it)
+    # must cleanly emit a second VOICE_CLOSE_TAB once cooldown elapses!
+    second_fired = []
+    for _ in range(30):  # ~1.0s
+        snap = rec.update(HandFrame(t, make_two_fingers_hand()))
+        second_fired.extend(snap.events)
+        t += 0.033
+    assert [e.gesture for e in second_fired] == [GestureType.VOICE_CLOSE_TAB]
+
 
 

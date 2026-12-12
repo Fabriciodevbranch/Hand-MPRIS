@@ -77,6 +77,8 @@ class BrowserTabBridge:
         self._pending_acks: dict[int, tuple[threading.Event, dict[str, Any]]] = {}
         self._last_poll_ts: float = 0.0
         self._extension_browser: str = ""
+        self._extension_version: str = ""
+        self._has_spotify_web_tab: bool = False
         self._stopping = False
 
     @property
@@ -95,6 +97,18 @@ class BrowserTabBridge:
     def extension_browser(self) -> str:
         with self._lock:
             return self._extension_browser
+
+    @property
+    def extension_version(self) -> str:
+        with self._lock:
+            return self._extension_version
+
+    @property
+    def has_spotify_web_tab(self) -> bool:
+        if not self.is_extension_connected:
+            return False
+        with self._lock:
+            return self._has_spotify_web_tab
 
     def start(self) -> bool:
         if self._server is not None:
@@ -119,7 +133,10 @@ class BrowserTabBridge:
                 self.send_response(204)
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Browser")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, X-Browser, X-Ext-Version, X-Spotify-Web",
+                )
                 self.end_headers()
 
             def do_GET(self) -> None:  # noqa: N802
@@ -131,10 +148,14 @@ class BrowserTabBridge:
                     return
 
                 browser_hdr = self.headers.get("X-Browser", "").strip()
+                ext_ver_hdr = self.headers.get("X-Ext-Version", "").strip()
+                spotify_hdr = self.headers.get("X-Spotify-Web", "").strip()
                 with bridge._lock:
                     bridge._last_poll_ts = time.monotonic()
                     if browser_hdr:
                         bridge._extension_browser = browser_hdr
+                    bridge._extension_version = ext_ver_hdr
+                    bridge._has_spotify_web_tab = spotify_hdr == "1"
 
                 deadline = time.monotonic() + bridge._POLL_HOLD_SEC
                 while not bridge._stopping:
@@ -237,7 +258,7 @@ class BrowserTabBridge:
 
 
 class ManagedTabManager:
-    """Opens YouTube URLs and closes ONLY the exact last opened tab/window."""
+    """Opens URLs and maintains a FILO (LIFO) stack of ONLY app-opened tabs/windows."""
 
     def __init__(
         self,
@@ -249,9 +270,8 @@ class ManagedTabManager:
         self._which = which
         self._popen = popen
         self._lock = threading.Lock()
-        self._last_mode: str = ""  # "extension" | "managed" | "external"
-        self._last_proc: subprocess.Popen[Any] | None = None
-        self._last_profile_dir: Path | None = None
+        # FILO stack entries: (mode, tab_id_or_proc, profile_dir_or_none)
+        self._tab_stack: list[tuple[str, Any, Path | None]] = []
         self._stale_profile_dirs: list[Path] = []
 
     @property
@@ -261,6 +281,46 @@ class ManagedTabManager:
     @property
     def is_extension_connected(self) -> bool:
         return self._bridge.is_extension_connected
+
+    @property
+    def extension_version(self) -> str:
+        return self._bridge.extension_version
+
+    @property
+    def has_spotify_web_tab(self) -> bool:
+        return self._bridge.has_spotify_web_tab
+
+    def send_media_command(self, command: str) -> TabActionResult:
+        """Control an open Spotify Web tab via the companion extension (Spotify Connect fallback)."""
+        if not self._bridge.is_extension_connected:
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="extension",
+                detail="Browser extension not connected",
+            )
+        ack = self._bridge.send_command("media", {"command": command}, timeout=2.5)
+        if not ack:
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="extension",
+                detail="Browser extension did not respond",
+            )
+        ok = bool(ack.get("ok"))
+        status = str(ack.get("status", "ok" if ok else "error"))
+        detail = str(ack.get("detail") or f"{command.capitalize()} → Spotify Web")
+        return TabActionResult(
+            ok=ok,
+            status=status,
+            mode="extension",
+            detail=detail,
+        )
+
+    @property
+    def stack_size(self) -> int:
+        with self._lock:
+            return len(self._tab_stack)
 
     def start_bridge(self) -> bool:
         return self._bridge.start()
@@ -275,8 +335,17 @@ class ManagedTabManager:
         if self._bridge.is_extension_connected:
             ack = self._bridge.send_command("open", {"url": url}, timeout=2.5)
             if ack and ack.get("ok"):
+                tab_id = ack.get("tabId")
+                tab_id_int = int(tab_id) if isinstance(tab_id, int) else None
                 with self._lock:
-                    self._last_mode = "extension"
+                    # Deduplicate same tab_id if ever reused, then push to FILO top
+                    if tab_id_int is not None:
+                        self._tab_stack = [
+                            e
+                            for e in self._tab_stack
+                            if not (e[0] == "extension" and e[1] == tab_id_int)
+                        ]
+                    self._tab_stack.append(("extension", tab_id_int, None))
                 browser_name = self._bridge.extension_browser or "Browser Extension"
                 return TabActionResult(
                     ok=True,
@@ -285,7 +354,7 @@ class ManagedTabManager:
                     detail=browser_name,
                 )
 
-        # Tier 2: Managed isolated browser window so 2-finger close targets ONLY this window
+        # Tier 2: Managed isolated browser window so 2-finger close targets ONLY app windows
         cmd = browser_cmd.strip()
         resolved = self._which(cmd) if cmd else None
 
@@ -326,8 +395,6 @@ class ManagedTabManager:
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-            with self._lock:
-                self._last_mode = "external"
             return TabActionResult(
                 ok=True,
                 status="opened",
@@ -415,100 +482,111 @@ class ManagedTabManager:
         self, proc: subprocess.Popen[Any], profile_dir: Path
     ) -> None:
         with self._lock:
-            if self._last_profile_dir is not None:
-                self._stale_profile_dirs.append(self._last_profile_dir)
-            self._last_mode = "managed"
-            self._last_proc = proc
-            self._last_profile_dir = profile_dir
+            self._tab_stack.append(("managed", proc, profile_dir))
 
     def close_last_tab(self) -> TabActionResult:
-        """Close ONLY the specific tab/window opened by the last voice search.
+        """Close the most recently opened live app tab/window following FILO order.
 
-        Does nothing if it is already closed or if no tab has been opened.
+        Skips tabs/windows already closed manually and never touches tabs
+        opened outside this application.
         """
-        with self._lock:
-            mode = self._last_mode
-            proc = self._last_proc
-            profile_dir = self._last_profile_dir
+        had_entries = False
+        last_mode = "none"
 
-        if mode == "extension":
-            if not self._bridge.is_extension_connected:
-                return TabActionResult(
-                    ok=False,
-                    status="error",
-                    mode="extension",
-                    detail="Browser extension disconnected",
-                )
-            ack = self._bridge.send_command("close", timeout=2.5)
-            if not ack:
-                return TabActionResult(
-                    ok=False,
-                    status="error",
-                    mode="extension",
-                    detail="Browser extension did not respond",
-                )
-            status = str(ack.get("status", "already_closed"))
-            if status == "closed":
+        while True:
+            with self._lock:
+                if not self._tab_stack:
+                    break
+                had_entries = True
+                mode, proc, profile_dir = self._tab_stack.pop()
+                last_mode = mode
+
+            if mode == "extension":
+                if not self._bridge.is_extension_connected:
+                    return TabActionResult(
+                        ok=False,
+                        status="error",
+                        mode="extension",
+                        detail="Browser extension disconnected",
+                    )
+                # Send explicit tabId from Python's authoritative FILO stack when available
+                payload = {"tabId": proc} if isinstance(proc, int) else None
+                ack = self._bridge.send_command("close", payload=payload, timeout=2.5)
+                if not ack:
+                    return TabActionResult(
+                        ok=False,
+                        status="error",
+                        mode="extension",
+                        detail="Browser extension did not respond",
+                    )
+                status = str(ack.get("status", "already_closed"))
+                if status == "closed":
+                    remaining = self.stack_size
+                    rem_suffix = f" ({remaining} left)" if remaining > 0 else ""
+                    return TabActionResult(
+                        ok=True,
+                        status="closed",
+                        mode="extension",
+                        detail=f"Closed app tab{rem_suffix}",
+                    )
+                # If we sent an explicit tabId and that single tab was already closed,
+                # DO NOT wipe the rest of the stack — simply keep popping the next FILO tab!
+                if not isinstance(proc, int):
+                    with self._lock:
+                        self._tab_stack = [
+                            entry for entry in self._tab_stack if entry[0] != "extension"
+                        ]
+                continue
+
+            if mode == "managed":
+                if proc is None or proc.poll() is not None:
+                    # User already closed this managed window manually; clean up and pop next FILO entry
+                    if profile_dir is not None:
+                        shutil.rmtree(profile_dir, ignore_errors=True)
+                    continue
+
+                try:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                except Exception as exc:
+                    logger.warning("Failed to close managed browser window: %s", exc)
+                finally:
+                    if profile_dir is not None:
+                        shutil.rmtree(profile_dir, ignore_errors=True)
+
+                remaining = self.stack_size
+                rem_suffix = f" ({remaining} left)" if remaining > 0 else ""
                 return TabActionResult(
                     ok=True,
                     status="closed",
-                    mode="extension",
-                    detail="Closed last YouTube tab",
+                    mode="managed",
+                    detail=f"Closed app window{rem_suffix}",
                 )
+
+        if had_entries:
             return TabActionResult(
                 ok=True,
                 status="already_closed",
-                mode="extension",
-                detail="YouTube tab already closed",
+                mode=last_mode,
+                detail="All app tabs already closed",
             )
-
-        if mode == "managed":
-            if proc is None or proc.poll() is not None:
-                with self._lock:
-                    self._last_proc = None
-                    self._last_profile_dir = None
-                if profile_dir is not None:
-                    shutil.rmtree(profile_dir, ignore_errors=True)
-                return TabActionResult(
-                    ok=True,
-                    status="already_closed",
-                    mode="managed",
-                    detail="YouTube tab already closed",
-                )
-
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=1.0)
-            except Exception as exc:
-                logger.warning("Failed to close managed browser window: %s", exc)
-            finally:
-                with self._lock:
-                    self._last_proc = None
-                    self._last_profile_dir = None
-                if profile_dir is not None:
-                    shutil.rmtree(profile_dir, ignore_errors=True)
-
-            return TabActionResult(
-                ok=True,
-                status="closed",
-                mode="managed",
-                detail="Closed last YouTube window",
-            )
-
         return TabActionResult(
             ok=True,
             status="none",
-            mode=mode or "none",
-            detail="No YouTube tab to close",
+            mode="none",
+            detail="No app tabs to close",
         )
 
     def _cleanup_stale_profiles(self) -> None:
         with self._lock:
             dirs = list(self._stale_profile_dirs)
             self._stale_profile_dirs.clear()
+            for mode, proc, pdir in self._tab_stack:
+                if mode == "managed" and pdir is not None and (proc is None or proc.poll() is not None):
+                    dirs.append(pdir)
         for path in dirs:
             shutil.rmtree(path, ignore_errors=True)

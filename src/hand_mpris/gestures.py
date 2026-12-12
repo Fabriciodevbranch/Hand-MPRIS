@@ -116,7 +116,7 @@ def classify_hand_pose(landmarks: Sequence[Sequence[float]]) -> HandPose:
         d_pip_wrist = _dist2d(pip, wrist)
         d_mcp_wrist = _dist2d(mcp, wrist)
         d_tip_mcp_norm = _dist2d(tip, mcp) / palm_size
-
+extraction
         if d_tip_wrist > d_pip_wrist * 1.12 and d_tip_mcp_norm > 0.45:
             extended += 1
         elif (
@@ -143,7 +143,7 @@ class GestureRecognizer:
     _DROPOUT_RESET_SEC = 0.28
     _VOICE_DROPOUT_STOP_SEC = 1.20
     _VOICE_MAX_DURATION_SEC = 15.0
-    _TWO_FINGER_COOLDOWN_SEC = 1.20
+    _TWO_FINGER_COOLDOWN_SEC = 0.80
     _TRAIL_WINDOW_SEC = 0.35
     _POST_POSE_MOTION_LOCK_SEC = 0.35
     _SWIPE_IDLE_REANCHOR_SEC = 0.65
@@ -255,6 +255,7 @@ class GestureRecognizer:
 
             if self._candidate_count >= required_frames:
                 prev_pose = self._confirmed_pose
+                continue_confirm = True
                 if prev_pose != raw_pose:
                     if (
                         self._config.experimental_voice_search
@@ -275,11 +276,18 @@ class GestureRecognizer:
                         self._config.experimental_voice_search
                         and raw_pose == HandPose.TWO_FINGERS
                         and not self._voice_recording
-                        and now >= self._two_finger_cooldown_until
                     ):
-                        self._two_finger_cooldown_until = now + self._TWO_FINGER_COOLDOWN_SEC
-                        events.append(GestureEvent(GestureType.VOICE_CLOSE_TAB, now))
-                        self._lock_motion_after_pose(now)
+                        if now < self._two_finger_cooldown_until:
+                            # Do not consume the TWO_FINGERS transition while cooling down;
+                            # allow firing cleanly once cooldown elapses.
+                            continue_confirm = False
+                        else:
+                            self._two_finger_cooldown_until = (
+                                now + self._TWO_FINGER_COOLDOWN_SEC
+                            )
+                            events.append(GestureEvent(GestureType.VOICE_CLOSE_TAB, now))
+                            self._lock_motion_after_pose(now)
+                            continue_confirm = True
                     elif not self._voice_recording:
                         within_window = (
                             self._last_confirmed_time > 0.0
@@ -301,8 +309,9 @@ class GestureRecognizer:
                             events.append(GestureEvent(GestureType.PLAY, now))
                             self._lock_motion_after_pose(now)
 
-                self._confirmed_pose = raw_pose
-                self._last_confirmed_time = now
+                if continue_confirm:
+                    self._confirmed_pose = raw_pose
+                    self._last_confirmed_time = now
         else:
             # Neutral/transition pose breaks candidate streak without erasing confirmed pose
             self._candidate_pose = HandPose.UNKNOWN

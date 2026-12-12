@@ -76,6 +76,18 @@ class GestureService:
         return self._voice.is_extension_connected
 
     @property
+    def extension_version(self) -> str:
+        return self._voice.tab_manager.extension_version
+
+    @property
+    def has_spotify_web_tab(self) -> bool:
+        return self._voice.tab_manager.has_spotify_web_tab
+
+    def ensure_bridge_started(self) -> bool:
+        """Ensure the localhost browser extension bridge is running."""
+        return self._voice.start_bridge()
+
+    @property
     def whisper_status(self) -> str:
         return self._voice.whisper_status
 
@@ -105,7 +117,6 @@ class GestureService:
             else:
                 if self._voice.is_recording:
                     self._voice.cancel()
-                self._voice.stop_bridge()
                 self._voice.unload_whisper()
             if cam_changed and self._thread is not None and self._thread.is_alive():
                 self._reopen_camera_event.set()
@@ -114,10 +125,11 @@ class GestureService:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            if self._config.experimental_voice_search:
-                self._voice.start_bridge()
-                if self._config.voice_auto_language:
-                    self._voice.preload_whisper(self._config.voice_whisper_model)
+            # Always keep the lightweight localhost bridge up while active so
+            # Spotify Web Connect fallback works even if Experimental Voice is off.
+            self._voice.start_bridge()
+            if self._config.experimental_voice_search and self._config.voice_auto_language:
+                self._voice.preload_whisper(self._config.voice_whisper_model)
             self._stop_event.clear()
             self._reopen_camera_event.clear()
             self._recognizer.reset()
@@ -158,16 +170,48 @@ class GestureService:
             except Exception as exc:
                 logger.debug("on_status callback failed: %s", exc)
 
+    def _dispatch_playback_action(self, action: str, cfg: AppConfig) -> ActionResult:
+        """Dispatch Play/Pause/Next/Previous to MPRIS2, falling back to Spotify Web extension."""
+        if action == "play":
+            result = self._mpris.play(cfg.preferred_player)
+        elif action == "pause":
+            result = self._mpris.pause(cfg.preferred_player)
+        elif action == "next":
+            result = self._mpris.next_track(cfg.preferred_player)
+        elif action == "previous":
+            result = self._mpris.previous_track(cfg.preferred_player)
+        else:
+            return ActionResult(False, action, "", f"Unknown playback action: {action}")
+
+        if result.ok:
+            return result
+
+        # Fallback: when Spotify Connect streams to another device, browsers unregister
+        # their D-Bus MPRIS2 player; control the open.spotify.com tab via our extension!
+        no_mpris_player = not result.player_name
+        allows_spotify = (
+            not cfg.preferred_player
+            or "spotify" in cfg.preferred_player.lower()
+            or "chrom" in cfg.preferred_player.lower()
+            or "firefox" in cfg.preferred_player.lower()
+        )
+        if no_mpris_player and allows_spotify and self._voice.is_extension_connected:
+            ext_res = self._voice.tab_manager.send_media_command(action)
+            if ext_res.ok:
+                return ActionResult(True, action, "Spotify Web", ext_res.detail)
+
+        return result
+
     def _dispatch_event(self, event: GestureEvent, cfg: AppConfig) -> None:
         try:
             if event.gesture == GestureType.PLAY:
-                result = self._mpris.play(cfg.preferred_player)
+                result = self._dispatch_playback_action("play", cfg)
             elif event.gesture == GestureType.PAUSE:
-                result = self._mpris.pause(cfg.preferred_player)
+                result = self._dispatch_playback_action("pause", cfg)
             elif event.gesture == GestureType.NEXT:
-                result = self._mpris.next_track(cfg.preferred_player)
+                result = self._dispatch_playback_action("next", cfg)
             elif event.gesture == GestureType.PREVIOUS:
-                result = self._mpris.previous_track(cfg.preferred_player)
+                result = self._dispatch_playback_action("previous", cfg)
             elif event.gesture == GestureType.VOLUME_UP:
                 result = self._mpris.adjust_volume(
                     +cfg.volume_step_percent,
@@ -222,11 +266,32 @@ class GestureService:
                         except Exception:
                             pass
 
+                def _dispatch_voice_mpris(action: str) -> ActionResult:
+                    if action in ("play", "pause", "next", "previous"):
+                        return self._dispatch_playback_action(action, cfg)
+                    if action == "volume_up":
+                        return self._mpris.adjust_volume(
+                            +cfg.volume_step_percent,
+                            cfg.preferred_player,
+                            cfg.fallback_system_volume,
+                        )
+                    if action == "volume_down":
+                        return self._mpris.adjust_volume(
+                            -cfg.volume_step_percent,
+                            cfg.preferred_player,
+                            cfg.fallback_system_volume,
+                        )
+                    return ActionResult(False, action, "", f"Unknown media action: {action}")
+
                 self._voice.stop_and_search_async(
                     browser_cmd=cfg.voice_browser,
                     language=cfg.voice_language,
                     auto_language=cfg.voice_auto_language,
                     whisper_model=cfg.voice_whisper_model,
+                    default_music_service=cfg.voice_default_music_service,
+                    search_engine=cfg.voice_search_engine,
+                    custom_site_shortcuts=cfg.voice_site_shortcuts,
+                    on_media_command=_dispatch_voice_mpris,
                     on_status=_on_voice_progress,
                     on_complete=_on_voice_done,
                 )

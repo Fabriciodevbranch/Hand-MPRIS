@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 
@@ -56,12 +56,15 @@ class AppConfig:
     preferred_player: str = ""  # Empty = auto-pick playing/active player
     fallback_system_volume: bool = True
 
-    # Experimental: One-finger voice search -> YouTube playback in chosen browser
+    # Experimental: One-finger voice assistant (YT Music, YouTube, Websites, Search, MPRIS)
     experimental_voice_search: bool = False  # Disabled by default; opt-in via config UI
     voice_browser: str = ""  # Browser command (e.g. "google-chrome", "firefox") or "" for default
     voice_language: str = "en-US"  # BCP-47 speech recognition locale (when auto-detect is OFF)
     voice_auto_language: bool = False  # Optional local Whisper auto-language detection (OFF by default)
     voice_whisper_model: str = "base"  # "base" (fast) or "small" (accurate)
+    voice_default_music_service: str = "ytmusic"  # "ytmusic" (default) or "youtube"
+    voice_search_engine: str = "google"  # "google" (default) or "duckduckgo"
+    voice_site_shortcuts: dict[str, str] = field(default_factory=dict)  # User custom site aliases
 
     def clamp(self) -> "AppConfig":
         """Ensure all numeric values stay within safe operational bounds."""
@@ -78,6 +81,12 @@ class AppConfig:
         self.target_fps = max(10, min(60, int(self.target_fps)))
         if self.voice_whisper_model not in ("base", "small"):
             self.voice_whisper_model = "base"
+        if self.voice_default_music_service not in ("ytmusic", "youtube"):
+            self.voice_default_music_service = "ytmusic"
+        if self.voice_search_engine not in ("google", "duckduckgo"):
+            self.voice_search_engine = "google"
+        if not isinstance(self.voice_site_shortcuts, dict):
+            self.voice_site_shortcuts = {}
         return self
 
     # Derived thresholds computed from intuitive 0.1..1.0 sensitivity sliders
