@@ -1,3 +1,3 @@
-"""Hand-gesture MPRIS controller package."""
+"""Hand-gesture MPRIS2 controller with Voice Assistant, Mouse Mode & Picture Capture."""
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"

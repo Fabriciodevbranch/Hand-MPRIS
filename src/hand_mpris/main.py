@@ -18,7 +18,7 @@ from hand_mpris.service import GestureService
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="hand-mpris",
-        description="Control MPRIS media players using webcam hand gestures.",
+        description="Control MPRIS media players (or experimental Mouse / Picture modes) using webcam hand gestures.",
     )
     parser.add_argument(
         "--headless",
@@ -36,6 +36,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=str,
         default="",
         help="Preferred MPRIS player name or bus name.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("mpris", "mouse", "picture"),
+        default="",
+        help="Override operating mode (mpris, mouse, or picture).",
     )
     parser.add_argument(
         "--config",
@@ -62,14 +68,20 @@ def _run_headless(args: argparse.Namespace) -> int:
         config.camera_device = args.camera
     if args.player:
         config.preferred_player = args.player
+    if args.mode:
+        config.app_mode = args.mode
     config.show_preview = False
 
     mpris = MprisController()
     service = GestureService(
         config=config,
         mpris=mpris,
-        on_status=lambda s: logging.info("Status: %s (%s)", s.state, s.camera_path or s.error),
-        on_action=lambda e, r: logging.info("Action: %s -> %s", e.gesture.display_name, r.detail),
+        on_status=lambda s: logging.info("Status [%s]: %s (%s)", s.app_mode, s.state, s.camera_path or s.error),
+        on_action=lambda e, r: logging.info(
+            "Action: %s -> %s",
+            e.gesture.display_name if e is not None else r.action,
+            r.detail,
+        ),
     )
 
     stop_flag = False
@@ -112,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     # Launch Lavender GTK4 + Libadwaita desktop interface
     from hand_mpris.ui.app import HandMprisApplication
 
-    app = HandMprisApplication(config_path=args.config)
+    app = HandMprisApplication(config_path=args.config, mode_override=args.mode)
     return int(app.run([]))
 
 

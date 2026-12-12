@@ -1,9 +1,10 @@
-"""Experimental voice-to-YouTube search module.
+"""Multilingual voice assistant module (YouTube Music, YouTube, Websites, Search, Voice MPRIS).
 
 Flow:
   1. One-finger pose opens the microphone and streams 16-bit mono PCM audio.
-  2. Closing the finger releases the microphone, converts speech to text,
-     finds the top matching YouTube video, and opens it in the configured browser.
+  2. Closing the finger releases the microphone, transcribes speech (manual or local
+     8-language faster-whisper), parses multilingual intent, and dispatches either a
+     direct MPRIS command or opens the resolved URL via ManagedTabManager (FILO stack).
 """
 
 from __future__ import annotations

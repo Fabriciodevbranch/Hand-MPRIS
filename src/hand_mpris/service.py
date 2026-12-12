@@ -1,4 +1,4 @@
-"""Background gesture-tracking service controller with hot camera switching."""
+"""Background gesture-tracking service controller with hot camera & mode switching."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Union
 
 import numpy as np
 
@@ -19,34 +19,47 @@ from hand_mpris.gestures import (
     GestureType,
     HandPose,
 )
+from hand_mpris.mouse_controller import MouseInputController
+from hand_mpris.mouse_gestures import MouseGestureTracker, MouseSnapshot
 from hand_mpris.mpris import ActionResult, MprisController
+from hand_mpris.picture_mode import (
+    PictureCaptureController,
+    PictureSnapshot,
+    save_picture,
+)
 from hand_mpris.tracker import HandFrame, HandTracker
 from hand_mpris.voice_search import VoiceSearchController, VoiceSearchResult
 
 logger = logging.getLogger(__name__)
 
+AnySnapshot = Union[GestureSnapshot, MouseSnapshot, PictureSnapshot]
+
 
 @dataclass(frozen=True)
 class ServiceStatus:
     running: bool
-    state: str  # "Stopped", "Starting", "Active", "Listening", "Error"
+    state: str  # "Stopped", "Starting", "Active", "Listening", "Countdown", "Error"
     camera_path: str = ""
     fps: float = 0.0
     hand_pose: HandPose = HandPose.NONE
     listening: bool = False
     error: str = ""
+    app_mode: str = "mpris"
+    pose_label: str = ""
+    countdown_sec: float = 0.0
+    mouse_backend: str = ""
 
 
 class GestureService:
-    """Manages webcam capture, MediaPipe tracking, gesture recognition, and MPRIS dispatch."""
+    """Manages webcam capture, MediaPipe tracking, and MPRIS / Mouse / Picture dispatch."""
 
     def __init__(
         self,
         config: AppConfig,
         mpris: MprisController,
         on_status: Callable[[ServiceStatus], None] | None = None,
-        on_frame: Callable[[np.ndarray, HandFrame, GestureSnapshot], None] | None = None,
-        on_action: Callable[[GestureEvent, ActionResult], None] | None = None,
+        on_frame: Callable[[np.ndarray, HandFrame, AnySnapshot], None] | None = None,
+        on_action: Callable[[GestureEvent | None, ActionResult], None] | None = None,
     ) -> None:
         self._config = config.clamp()
         self._mpris = mpris
@@ -58,7 +71,12 @@ class GestureService:
         self._stop_event = threading.Event()
         self._reopen_camera_event = threading.Event()
         self._thread: threading.Thread | None = None
+
         self._recognizer = GestureRecognizer(self._config)
+        self._mouse_tracker = MouseGestureTracker(self._config)
+        self._mouse_input = MouseInputController()
+        self._picture = PictureCaptureController(self._config)
+
         self._voice = VoiceSearchController()
         self._preview_enabled = self._config.show_preview
 
@@ -83,6 +101,10 @@ class GestureService:
     def has_spotify_web_tab(self) -> bool:
         return self._voice.tab_manager.has_spotify_web_tab
 
+    @property
+    def mouse_backend_label(self) -> str:
+        return self._mouse_input.backend_label
+
     def ensure_bridge_started(self) -> bool:
         """Ensure the localhost browser extension bridge is running."""
         return self._voice.start_bridge()
@@ -96,8 +118,9 @@ class GestureService:
             self._preview_enabled = bool(enabled)
 
     def update_config(self, config: AppConfig) -> None:
-        """Apply updated settings live; hot-switch camera if video source changed."""
+        """Apply updated settings live; hot-switch camera or mode seamlessly."""
         new_cfg = config.clamp()
+        close_mouse = False
         with self._lock:
             cam_changed = (
                 new_cfg.camera_device != self._config.camera_device
@@ -105,10 +128,24 @@ class GestureService:
                 or new_cfg.frame_width != self._config.frame_width
                 or new_cfg.frame_height != self._config.frame_height
             )
+            mode_changed = new_cfg.app_mode != self._config.app_mode
             self._config = new_cfg
             self._preview_enabled = new_cfg.show_preview
+
             self._recognizer.update_config(new_cfg)
-            if new_cfg.experimental_voice_search:
+            self._mouse_tracker.update_config(new_cfg)
+            self._picture.update_config(new_cfg)
+
+            if mode_changed:
+                self._recognizer.reset()
+                self._mouse_tracker.reset()
+                self._picture.reset()
+                if new_cfg.app_mode != "mpris" and self._voice.is_recording:
+                    self._voice.cancel()
+                if new_cfg.app_mode != "mouse":
+                    close_mouse = True
+
+            if new_cfg.app_mode == "mpris" and new_cfg.experimental_voice_search:
                 self._voice.start_bridge()
                 if new_cfg.voice_auto_language:
                     self._voice.preload_whisper(new_cfg.voice_whisper_model)
@@ -118,21 +155,29 @@ class GestureService:
                 if self._voice.is_recording:
                     self._voice.cancel()
                 self._voice.unload_whisper()
+
             if cam_changed and self._thread is not None and self._thread.is_alive():
                 self._reopen_camera_event.set()
+
+        if close_mouse:
+            self._mouse_input.close()
 
     def start(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            # Always keep the lightweight localhost bridge up while active so
-            # Spotify Web Connect fallback works even if Experimental Voice is off.
             self._voice.start_bridge()
-            if self._config.experimental_voice_search and self._config.voice_auto_language:
+            if (
+                self._config.app_mode == "mpris"
+                and self._config.experimental_voice_search
+                and self._config.voice_auto_language
+            ):
                 self._voice.preload_whisper(self._config.voice_whisper_model)
             self._stop_event.clear()
             self._reopen_camera_event.clear()
             self._recognizer.reset()
+            self._mouse_tracker.reset()
+            self._picture.reset()
             self._thread = threading.Thread(
                 target=self._run_worker,
                 name="hand-mpris-vision",
@@ -143,17 +188,20 @@ class GestureService:
     def stop(self) -> None:
         with self._lock:
             thread = self._thread
+            mode = self._config.app_mode
             self._stop_event.set()
         self._voice.cancel()
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+        self._mouse_input.close()
         with self._lock:
             self._thread = None
-        self._emit_status(ServiceStatus(running=False, state="Stopped"))
+        self._emit_status(ServiceStatus(running=False, state="Stopped", app_mode=mode))
 
     def shutdown(self) -> None:
-        """Stop tracking and shut down the experimental browser tab bridge & Whisper model."""
+        """Stop tracking and shut down the browser tab bridge, virtual mouse & Whisper."""
         self.stop()
+        self._mouse_input.close()
         self._voice.stop_bridge()
         self._voice.unload_whisper()
 
@@ -169,6 +217,13 @@ class GestureService:
                 self._on_status(status)
             except Exception as exc:
                 logger.debug("on_status callback failed: %s", exc)
+
+    def _emit_action(self, event: GestureEvent | None, result: ActionResult) -> None:
+        if self._on_action is not None:
+            try:
+                self._on_action(event, result)
+            except Exception as exc:
+                logger.debug("on_action callback failed: %s", exc)
 
     def _dispatch_playback_action(self, action: str, cfg: AppConfig) -> ActionResult:
         """Dispatch Play/Pause/Next/Previous to MPRIS2, falling back to Spotify Web extension."""
@@ -236,35 +291,27 @@ class GestureService:
                 result = ActionResult(
                     True,
                     "voice_stop",
-                    "YouTube",
+                    "Voice Assistant",
                     "Processing speech…",
                 )
 
                 def _on_voice_progress(msg: str) -> None:
-                    if self._on_action is not None:
-                        try:
-                            self._on_action(
-                                event,
-                                ActionResult(True, "voice_search", "YouTube", msg),
-                            )
-                        except Exception:
-                            pass
+                    self._emit_action(
+                        event,
+                        ActionResult(True, "voice_search", "Voice Assistant", msg),
+                    )
 
                 def _on_voice_done(vres: VoiceSearchResult) -> None:
                     logger.info("Voice search result: %s", vres.detail)
-                    if self._on_action is not None:
-                        try:
-                            self._on_action(
-                                event,
-                                ActionResult(
-                                    vres.ok,
-                                    "voice_search",
-                                    vres.browser_used or "YouTube",
-                                    vres.detail,
-                                ),
-                            )
-                        except Exception:
-                            pass
+                    self._emit_action(
+                        event,
+                        ActionResult(
+                            vres.ok,
+                            "voice_search",
+                            vres.browser_used or "Voice Assistant",
+                            vres.detail,
+                        ),
+                    )
 
                 def _dispatch_voice_mpris(action: str) -> ActionResult:
                     if action in ("play", "pause", "next", "previous"):
@@ -298,20 +345,16 @@ class GestureService:
             elif event.gesture == GestureType.VOICE_CLOSE_TAB:
                 def _close_worker() -> None:
                     tab_res = self._voice.close_last_tab()
-                    logger.info("Close YouTube tab -> %s (%s)", tab_res.status, tab_res.detail)
-                    if self._on_action is not None:
-                        try:
-                            self._on_action(
-                                event,
-                                ActionResult(
-                                    tab_res.ok,
-                                    "voice_close_tab",
-                                    "YouTube",
-                                    tab_res.detail,
-                                ),
-                            )
-                        except Exception:
-                            pass
+                    logger.info("Close app tab -> %s (%s)", tab_res.status, tab_res.detail)
+                    self._emit_action(
+                        event,
+                        ActionResult(
+                            tab_res.ok,
+                            "voice_close_tab",
+                            "Browser",
+                            tab_res.detail,
+                        ),
+                    )
 
                 threading.Thread(
                     target=_close_worker,
@@ -325,11 +368,7 @@ class GestureService:
             result = ActionResult(False, event.gesture.value, "", f"Error: {exc}")
 
         logger.info("Gesture %s -> %s", event.gesture.value, result.detail)
-        if self._on_action is not None:
-            try:
-                self._on_action(event, result)
-            except Exception as exc:
-                logger.debug("on_action callback failed: %s", exc)
+        self._emit_action(event, result)
 
     def _open_camera_from_config(self) -> CameraCapture:
         with self._lock:
@@ -345,7 +384,9 @@ class GestureService:
         return cam
 
     def _run_worker(self) -> None:
-        self._emit_status(ServiceStatus(running=True, state="Starting"))
+        with self._lock:
+            init_mode = self._config.app_mode
+        self._emit_status(ServiceStatus(running=True, state="Starting", app_mode=init_mode))
         tracker: HandTracker | None = None
         camera: CameraCapture | None = None
 
@@ -354,7 +395,12 @@ class GestureService:
             camera = self._open_camera_from_config()
             active_cam = camera.active_device_path
             self._emit_status(
-                ServiceStatus(running=True, state="Active", camera_path=active_cam)
+                ServiceStatus(
+                    running=True,
+                    state="Active",
+                    camera_path=active_cam,
+                    app_mode=init_mode,
+                )
             )
 
             fps_counter = 0
@@ -366,14 +412,25 @@ class GestureService:
                 # Handle live camera source switch
                 if self._reopen_camera_event.is_set():
                     self._reopen_camera_event.clear()
-                    self._emit_status(ServiceStatus(running=True, state="Starting"))
+                    with self._lock:
+                        cur_mode = self._config.app_mode
+                    self._emit_status(
+                        ServiceStatus(running=True, state="Starting", app_mode=cur_mode)
+                    )
                     if camera is not None:
                         camera.release()
                     self._recognizer.reset()
+                    self._mouse_tracker.reset()
+                    self._picture.reset()
                     camera = self._open_camera_from_config()
                     active_cam = camera.active_device_path
                     self._emit_status(
-                        ServiceStatus(running=True, state="Active", camera_path=active_cam)
+                        ServiceStatus(
+                            running=True,
+                            state="Active",
+                            camera_path=active_cam,
+                            app_mode=cur_mode,
+                        )
                     )
 
                 loop_start = time.monotonic()
@@ -386,10 +443,63 @@ class GestureService:
                 with self._lock:
                     cfg = self._config
                     preview = self._preview_enabled
-                    snapshot = self._recognizer.update(hand_frame)
 
-                for event in snapshot.events:
-                    self._dispatch_event(event, cfg)
+                mode = cfg.app_mode
+                snapshot: AnySnapshot
+
+                if mode == "mouse":
+                    self._mouse_input.ensure_open(cfg.mouse_tracking_mode)
+                    with self._lock:
+                        m_snap = self._mouse_tracker.update(hand_frame)
+                    snapshot = m_snap
+                    for mev in m_snap.events:
+                        emitted, desc = self._mouse_input.dispatch(mev)
+                        if emitted and desc:
+                            self._emit_action(
+                                None,
+                                ActionResult(True, mev.event_type.value, "Mouse", desc),
+                            )
+                elif mode == "picture":
+                    if self._mouse_input.is_ready:
+                        self._mouse_input.close()
+                    with self._lock:
+                        p_snap = self._picture.update(hand_frame)
+                    snapshot = p_snap
+                    if p_snap.trigger_capture:
+                        try:
+                            saved = save_picture(
+                                frame,
+                                date_format=cfg.picture_date_format,
+                            )
+                            logger.info("Saved picture to %s", saved)
+                            self._emit_action(
+                                None,
+                                ActionResult(
+                                    True,
+                                    "picture_capture",
+                                    "Camera",
+                                    f"Saved {saved.name}",
+                                ),
+                            )
+                        except Exception as exc:
+                            logger.exception("Failed to save captured picture")
+                            self._emit_action(
+                                None,
+                                ActionResult(
+                                    False,
+                                    "picture_capture",
+                                    "Camera",
+                                    f"Save failed: {exc}",
+                                ),
+                            )
+                else:
+                    if self._mouse_input.is_ready:
+                        self._mouse_input.close()
+                    with self._lock:
+                        g_snap = self._recognizer.update(hand_frame)
+                    snapshot = g_snap
+                    for event in g_snap.events:
+                        self._dispatch_event(event, cfg)
 
                 fps_counter += 1
                 elapsed = loop_start - fps_window_start
@@ -404,19 +514,52 @@ class GestureService:
                     except Exception as exc:
                         logger.debug("on_frame callback failed: %s", exc)
 
-                if (loop_start - last_status_emit) >= 0.20:
+                if (loop_start - last_status_emit) >= 0.16:
                     last_status_emit = loop_start
-                    is_listening = self._voice.is_recording
-                    self._emit_status(
-                        ServiceStatus(
-                            running=True,
-                            state="Listening" if is_listening else "Active",
-                            camera_path=active_cam,
-                            fps=measured_fps,
-                            hand_pose=snapshot.pose,
-                            listening=is_listening,
+                    if mode == "mouse" and isinstance(snapshot, MouseSnapshot):
+                        self._emit_status(
+                            ServiceStatus(
+                                running=True,
+                                state="Active",
+                                camera_path=active_cam,
+                                fps=measured_fps,
+                                app_mode="mouse",
+                                pose_label=snapshot.pose_label,
+                                mouse_backend=self._mouse_input.backend_label,
+                            )
                         )
-                    )
+                    elif mode == "picture" and isinstance(snapshot, PictureSnapshot):
+                        st = "Countdown" if snapshot.counting_down else "Active"
+                        self._emit_status(
+                            ServiceStatus(
+                                running=True,
+                                state=st,
+                                camera_path=active_cam,
+                                fps=measured_fps,
+                                hand_pose=snapshot.pose,
+                                app_mode="picture",
+                                pose_label=(
+                                    f"Timer {snapshot.remaining_sec:.1f}s"
+                                    if snapshot.counting_down
+                                    else snapshot.pose.value
+                                ),
+                                countdown_sec=snapshot.remaining_sec,
+                            )
+                        )
+                    elif isinstance(snapshot, GestureSnapshot):
+                        is_listening = self._voice.is_recording
+                        self._emit_status(
+                            ServiceStatus(
+                                running=True,
+                                state="Listening" if is_listening else "Active",
+                                camera_path=active_cam,
+                                fps=measured_fps,
+                                hand_pose=snapshot.pose,
+                                listening=is_listening,
+                                app_mode="mpris",
+                                pose_label=snapshot.pose.value,
+                            )
+                        )
 
                 # Pace frame rate softly to keep CPU usage gentle
                 frame_budget = 1.0 / max(10, cfg.target_fps)
@@ -426,14 +569,21 @@ class GestureService:
 
         except Exception as exc:
             logger.exception("GestureService worker failed")
+            with self._lock:
+                err_mode = self._config.app_mode
             self._emit_status(
-                ServiceStatus(running=False, state="Error", error=str(exc))
+                ServiceStatus(running=False, state="Error", error=str(exc), app_mode=err_mode)
             )
         finally:
             self._voice.cancel()
+            self._mouse_input.close()
             if camera is not None:
                 camera.release()
             if tracker is not None:
                 tracker.close()
             if self._stop_event.is_set():
-                self._emit_status(ServiceStatus(running=False, state="Stopped"))
+                with self._lock:
+                    end_mode = self._config.app_mode
+                self._emit_status(
+                    ServiceStatus(running=False, state="Stopped", app_mode=end_mode)
+                )

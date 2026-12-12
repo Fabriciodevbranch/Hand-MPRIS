@@ -1,12 +1,14 @@
-"""Pure-Python hand gesture recognition state machine.
+"""Pure-Python hand gesture recognition state machine for MPRIS mode.
 
 Recognizes:
-  - OPEN -> CLOSED transition : PAUSE
-  - CLOSED -> OPEN transition : PLAY
-  - Slide Left (open hand)    : NEXT
-  - Slide Right (open hand)   : PREVIOUS
-  - Continuous Move Up        : VOLUME_UP (stepwise, open hand)
-  - Continuous Move Down      : VOLUME_DOWN (stepwise, open hand)
+  - OPEN -> CLOSED transition  : PAUSE
+  - CLOSED -> OPEN transition  : PLAY
+  - Slide Left (open hand)     : NEXT
+  - Slide Right (open hand)    : PREVIOUS
+  - Continuous Move Up / Down  : VOLUME_UP / VOLUME_DOWN (stepwise, open hand)
+  - Circular Index-Finger Dial : VOLUME_UP (CW) / VOLUME_DOWN (CCW) (experimental)
+  - 1 Finger Upright -> Close  : VOICE_START / VOICE_STOP (Voice Assistant)
+  - 2 Fingers Open             : VOICE_CLOSE_TAB (FILO app tab stack)
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ class HandPose(str, Enum):
     CLOSED = "Closed"
     ONE_FINGER = "One Finger"
     TWO_FINGERS = "Two Fingers"
+    INDEX_POINT = "Point (Volume)"
 
 
 class GestureType(str, Enum):
@@ -51,8 +54,8 @@ class GestureType(str, Enum):
             GestureType.VOLUME_UP: "Move Up (Volume +)",
             GestureType.VOLUME_DOWN: "Move Down (Volume -)",
             GestureType.VOICE_START: "One Finger (Mic Listening…)",
-            GestureType.VOICE_STOP: "Finger Closed (Search YouTube)",
-            GestureType.VOICE_CLOSE_TAB: "Two Fingers (Close YouTube Tab)",
+            GestureType.VOICE_STOP: "Finger Closed (Run Voice Command)",
+            GestureType.VOICE_CLOSE_TAB: "Two Fingers (Close App Tab)",
         }[self]
 
 
@@ -71,6 +74,8 @@ class GestureSnapshot:
     palm_size: float
     trail: tuple[tuple[float, float], ...]
     events: tuple[GestureEvent, ...]
+    circle_center: tuple[float, float] | None = None
+    circle_trail: tuple[tuple[float, float], ...] = ()
 
 
 # Finger landmark index tuples: (MCP, PIP, TIP)
@@ -97,16 +102,24 @@ def compute_palm_metrics(
     return (cx, cy), palm_size
 
 
-def classify_hand_pose(landmarks: Sequence[Sequence[float]]) -> HandPose:
-    """Scale-invariant classification of hand landmarks into OPEN, CLOSED, or UNKNOWN."""
+def classify_hand_pose(
+    landmarks: Sequence[Sequence[float]],
+    detect_index_point: bool = False,
+) -> HandPose:
+    """Scale-invariant classification of hand landmarks into hand poses.
+
+    When ``detect_index_point`` is True, distinguishes an index finger pointing
+    toward the screen/camera (``HandPose.INDEX_POINT``) for circular volume
+    control from an upright one-finger raise (``HandPose.ONE_FINGER``) used by
+    the Voice Assistant.
+    """
     if len(landmarks) < 21:
         return HandPose.NONE
 
     wrist = landmarks[0]
     palm_size = max(_dist2d(wrist, landmarks[9]), 1e-4)
 
-    extended = 0
-    curled = 0
+    finger_states: list[str] = []  # "extended", "curled", or "mid"
     for mcp_i, pip_i, tip_i in _FINGER_INDICES:
         mcp = landmarks[mcp_i]
         pip = landmarks[pip_i]
@@ -118,13 +131,43 @@ def classify_hand_pose(landmarks: Sequence[Sequence[float]]) -> HandPose:
         d_tip_mcp_norm = _dist2d(tip, mcp) / palm_size
 
         if d_tip_wrist > d_pip_wrist * 1.12 and d_tip_mcp_norm > 0.45:
-            extended += 1
+            finger_states.append("extended")
         elif (
             d_tip_wrist < d_pip_wrist * 1.02
             or d_tip_mcp_norm < 0.35
             or d_tip_wrist < d_mcp_wrist * 1.15
         ):
-            curled += 1
+            finger_states.append("curled")
+        else:
+            finger_states.append("mid")
+
+    extended = finger_states.count("extended")
+    curled = finger_states.count("curled")
+
+    if detect_index_point:
+        other_states = finger_states[1:]  # middle, ring, pinky
+        other_extended = other_states.count("extended")
+        other_curled = other_states.count("curled")
+        if other_extended == 0 and other_curled >= 2:
+            index_mcp = landmarks[5]
+            index_tip = landmarks[8]
+            mcp_z = index_mcp[2] if len(index_mcp) > 2 else 0.0
+            tip_z = index_tip[2] if len(index_tip) > 2 else 0.0
+            # MediaPipe z is negative toward the camera; positive ratio = pointing at screen
+            z_forward_ratio = (mcp_z - tip_z) / palm_size
+            upward_ratio = (index_mcp[1] - index_tip[1]) / palm_size
+
+            index_extended = finger_states[0] == "extended"
+            index_not_curled = finger_states[0] != "curled"
+
+            # Clearly pointing toward the camera/screen (even when 2D foreshortened)
+            if z_forward_ratio > 0.25 and (
+                index_not_curled or _dist2d(index_tip, wrist) > _dist2d(index_mcp, wrist) * 0.85
+            ):
+                return HandPose.INDEX_POINT
+            # Index extended non-upright (e.g., angled toward screen/side)
+            if index_extended and upward_ratio < 0.45:
+                return HandPose.INDEX_POINT
 
     if extended >= 3 and curled == 0:
         return HandPose.OPEN
@@ -147,6 +190,9 @@ class GestureRecognizer:
     _TRAIL_WINDOW_SEC = 0.35
     _POST_POSE_MOTION_LOCK_SEC = 0.35
     _SWIPE_IDLE_REANCHOR_SEC = 0.65
+    _CIRCLE_WINDOW_SEC = 0.90
+    _CIRCLE_MIN_SAMPLES = 6
+    _CIRCLE_MIN_RADIUS_PALM = 0.10
 
     def __init__(self, config: AppConfig | None = None) -> None:
         self._config = (config or AppConfig()).clamp()
@@ -157,6 +203,8 @@ class GestureRecognizer:
         if not self._config.experimental_voice_search:
             self._voice_recording = False
             self._voice_started_at = 0.0
+        if not self._config.experimental_circular_volume:
+            self._reset_circle_state()
 
     def reset(self) -> None:
         self._confirmed_pose: HandPose = HandPose.NONE
@@ -170,7 +218,7 @@ class GestureRecognizer:
         self._swipe_cooldown_until: float = 0.0
         self._motion_lock_until: float = 0.0
 
-        # Experimental voice capture & close-tab state
+        # Voice capture & close-tab state
         self._voice_recording: bool = False
         self._voice_started_at: float = 0.0
         self._two_finger_cooldown_until: float = 0.0
@@ -180,6 +228,18 @@ class GestureRecognizer:
         self._swipe_anchor: tuple[float, float, float] | None = None  # (x, y, ts)
         self._swipe_peak_dx: float = 0.0
         self._swipe_peak_pos: tuple[float, float] | None = None
+
+        # Experimental circular index-finger volume state
+        self._circle_points: deque[tuple[float, float, float]] = deque(maxlen=36)
+        self._circle_angle_accum: float = 0.0
+        self._circle_center: tuple[float, float] | None = None
+        self._one_finger_still_anchor: tuple[float, float] | None = None
+
+    def _reset_circle_state(self) -> None:
+        self._circle_points.clear()
+        self._circle_angle_accum = 0.0
+        self._circle_center = None
+        self._one_finger_still_anchor = None
 
     def update(self, frame: HandFrame) -> GestureSnapshot:
         """Process a single HandFrame and return pose + any emitted GestureEvents."""
@@ -213,13 +273,21 @@ class GestureRecognizer:
         self._hand_last_seen = now
 
         palm_center, palm_size = compute_palm_metrics(frame.landmarks)
-        raw_pose = classify_hand_pose(frame.landmarks)
-        # Ignore ONE_FINGER and TWO_FINGERS completely when experimental voice search is disabled
+        circular_vol_enabled = self._config.experimental_circular_volume
+        raw_pose = classify_hand_pose(
+            frame.landmarks,
+            detect_index_point=circular_vol_enabled,
+        )
+        # Ignore ONE_FINGER and TWO_FINGERS when voice assistant is disabled
         if (
             raw_pose in (HandPose.ONE_FINGER, HandPose.TWO_FINGERS)
             and not self._config.experimental_voice_search
         ):
-            raw_pose = HandPose.UNKNOWN
+            # If circular volume is enabled and user holds only index finger, treat as INDEX_POINT
+            if raw_pose == HandPose.ONE_FINGER and circular_vol_enabled:
+                raw_pose = HandPose.INDEX_POINT
+            else:
+                raw_pose = HandPose.UNKNOWN
 
         events = []
 
@@ -233,12 +301,32 @@ class GestureRecognizer:
             events.append(GestureEvent(GestureType.VOICE_STOP, now))
             self._lock_motion_after_pose(now)
 
-        # 1. Pose debouncing & Open<->Closed / One-Finger / Two-Finger transitions
+        index_tip = (frame.landmarks[8][0], frame.landmarks[8][1])
+
+        # Track stillness of upright ONE_FINGER when circular volume is also enabled
+        one_finger_is_moving = False
+        if (
+            circular_vol_enabled
+            and self._config.experimental_voice_search
+            and raw_pose == HandPose.ONE_FINGER
+            and not self._voice_recording
+        ):
+            if self._one_finger_still_anchor is None:
+                self._one_finger_still_anchor = index_tip
+            else:
+                tip_disp = _dist2d(index_tip, self._one_finger_still_anchor) / palm_size
+                if tip_disp > 0.22:
+                    one_finger_is_moving = True
+        else:
+            self._one_finger_still_anchor = None
+
+        # 1. Pose debouncing & Open<->Closed / One-Finger / Two-Finger / Index-Point transitions
         if raw_pose in (
             HandPose.OPEN,
             HandPose.CLOSED,
             HandPose.ONE_FINGER,
             HandPose.TWO_FINGERS,
+            HandPose.INDEX_POINT,
         ):
             if raw_pose == self._candidate_pose:
                 self._candidate_count += 1
@@ -249,7 +337,10 @@ class GestureRecognizer:
             if raw_pose == HandPose.TWO_FINGERS:
                 required_frames = max(5, self._config.pose_debounce_frames + 1)
             elif raw_pose == HandPose.ONE_FINGER:
-                required_frames = max(4, self._config.pose_debounce_frames)
+                base_req = max(4, self._config.pose_debounce_frames)
+                required_frames = base_req + 2 if circular_vol_enabled else base_req
+            elif raw_pose == HandPose.INDEX_POINT:
+                required_frames = max(2, self._config.pose_debounce_frames - 1)
             else:
                 required_frames = self._config.pose_debounce_frames
 
@@ -262,10 +353,15 @@ class GestureRecognizer:
                         and raw_pose == HandPose.ONE_FINGER
                         and not self._voice_recording
                     ):
-                        self._voice_recording = True
-                        self._voice_started_at = now
-                        events.append(GestureEvent(GestureType.VOICE_START, now))
-                        self._lock_motion_after_pose(now)
+                        if one_finger_is_moving:
+                            # User is actively moving index finger (likely circling), don't open mic
+                            continue_confirm = False
+                        else:
+                            self._voice_recording = True
+                            self._voice_started_at = now
+                            self._reset_circle_state()
+                            events.append(GestureEvent(GestureType.VOICE_START, now))
+                            self._lock_motion_after_pose(now)
                     elif self._voice_recording and raw_pose == HandPose.CLOSED:
                         # Closing the raised finger finishes voice capture (does NOT send Pause)
                         self._voice_recording = False
@@ -288,6 +384,8 @@ class GestureRecognizer:
                             events.append(GestureEvent(GestureType.VOICE_CLOSE_TAB, now))
                             self._lock_motion_after_pose(now)
                             continue_confirm = True
+                    elif raw_pose == HandPose.INDEX_POINT and not self._voice_recording:
+                        self._reset_motion_anchors()
                     elif not self._voice_recording:
                         within_window = (
                             self._last_confirmed_time > 0.0
@@ -323,11 +421,30 @@ class GestureRecognizer:
         while self._history and (now - self._history[0][0]) > self._TRAIL_WINDOW_SEC:
             self._history.popleft()
 
-        # 2. Directional motion detection (Left/Right slide + Continuous Up/Down volume)
-        # Suppressed while recording voice so gestures never conflict.
+        # 2. Circular Index-Finger Volume (Experimental)
+        in_circle_pose = (
+            circular_vol_enabled
+            and not self._voice_recording
+            and (
+                raw_pose == HandPose.INDEX_POINT
+                or (self._confirmed_pose == HandPose.INDEX_POINT and raw_pose != HandPose.CLOSED)
+                or one_finger_is_moving
+            )
+        )
+        if in_circle_pose and not events:
+            self._reset_motion_anchors()
+            circ_events = self._check_circular_volume(now, index_tip[0], index_tip[1], palm_size)
+            events.extend(circ_events)
+        else:
+            if not in_circle_pose:
+                self._reset_circle_state()
+
+        # 3. Directional motion detection (Left/Right slide + Continuous Up/Down volume)
+        # Suppressed while recording voice or using circular index-finger volume.
         hand_age = now - self._hand_first_seen
         pose_allows_motion = (
             not self._voice_recording
+            and not in_circle_pose
             and (
                 not self._config.require_open_for_motion
                 or (self._confirmed_pose == HandPose.OPEN and raw_pose != HandPose.CLOSED)
@@ -343,7 +460,7 @@ class GestureRecognizer:
             swipe_event = self._check_horizontal_slide(now, cx, cy, palm_size)
             if swipe_event is not None:
                 events.append(swipe_event)
-            else:
+            elif not circular_vol_enabled:
                 vol_events = self._check_continuous_volume(now, cx, cy, palm_size)
                 events.extend(vol_events)
         else:
@@ -357,6 +474,8 @@ class GestureRecognizer:
             palm_size=palm_size,
             trail=tuple((x, y) for _, x, y, _ in self._history),
             events=tuple(events),
+            circle_center=self._circle_center,
+            circle_trail=tuple((x, y) for _, x, y in self._circle_points),
         )
 
     def _reset_motion_anchors(self) -> None:
@@ -474,3 +593,82 @@ class GestureRecognizer:
             ]
 
         return []
+
+    def _check_circular_volume(
+        self, now: float, tx: float, ty: float, palm_size: float
+    ) -> list[GestureEvent]:
+        """Track circular motion of the pointing index fingertip.
+
+        In normalized image coordinates (+x right, +y down):
+          - Clockwise sweep      -> positive signed angle -> VOLUME_UP
+          - Counterclockwise     -> negative signed angle -> VOLUME_DOWN
+        """
+        self._circle_points.append((now, tx, ty))
+        while self._circle_points and (now - self._circle_points[0][0]) > self._CIRCLE_WINDOW_SEC:
+            self._circle_points.popleft()
+
+        if len(self._circle_points) < self._CIRCLE_MIN_SAMPLES:
+            self._circle_center = None
+            return []
+
+        xs = [p[1] for p in self._circle_points]
+        ys = [p[2] for p in self._circle_points]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        span_x = max_x - min_x
+        span_y = max_y - min_y
+
+        # Require an actual 2D circular/elliptical loop (reject linear jitter)
+        min_minor = 0.08 * palm_size
+        min_major = 2.0 * self._CIRCLE_MIN_RADIUS_PALM * palm_size
+        if min(span_x, span_y) < min_minor or max(span_x, span_y) < min_major:
+            self._circle_center = None
+            return []
+
+        ccx = (min_x + max_x) * 0.5
+        ccy = (min_y + max_y) * 0.5
+        self._circle_center = (ccx, ccy)
+
+        _, px, py = self._circle_points[-2]
+        v1x, v1y = px - ccx, py - ccy
+        v2x, v2y = tx - ccx, ty - ccy
+        r1 = math.hypot(v1x, v1y)
+        r2 = math.hypot(v2x, v2y)
+        min_r = 0.05 * palm_size
+        if r1 < min_r or r2 < min_r:
+            return []
+
+        cross = v1x * v2y - v1y * v2x
+        dot = v1x * v2x + v1y * v2y
+        dtheta = math.atan2(cross, dot)
+
+        # Reject huge single-frame jumps (e.g. tracking glitch)
+        if abs(dtheta) > 1.35:
+            return []
+
+        # Respond quickly if user reverses spin direction
+        if (self._circle_angle_accum > 0 and dtheta < -0.04) or (
+            self._circle_angle_accum < 0 and dtheta > 0.04
+        ):
+            self._circle_angle_accum *= 0.45
+
+        self._circle_angle_accum += dtheta
+
+        step_rad = self._config.circular_volume_step_rad
+        events: list[GestureEvent] = []
+        if self._circle_angle_accum >= step_rad:
+            steps = min(2, int(self._circle_angle_accum / step_rad))
+            self._circle_angle_accum -= steps * step_rad
+            events = [
+                GestureEvent(gesture=GestureType.VOLUME_UP, timestamp=now, magnitude=step_rad)
+                for _ in range(steps)
+            ]
+        elif self._circle_angle_accum <= -step_rad:
+            steps = min(2, int(abs(self._circle_angle_accum) / step_rad))
+            self._circle_angle_accum += steps * step_rad
+            events = [
+                GestureEvent(gesture=GestureType.VOLUME_DOWN, timestamp=now, magnitude=step_rad)
+                for _ in range(steps)
+            ]
+
+        return events
