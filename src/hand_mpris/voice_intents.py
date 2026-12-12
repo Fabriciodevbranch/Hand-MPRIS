@@ -1,4 +1,4 @@
-"""Multilingual LLM-free voice intent parser for Hand MPRIS v0.2.0.
+"""Multilingual LLM-free voice intent parser for Hand MPRIS.
 
 Classifies natural spoken commands across EN, PT, ES, DE, FR, JA, ZH, and RU into:
   - MEDIA_CONTROL : Direct MPRIS playback & volume commands (no tab opened)

@@ -1,4 +1,4 @@
-"""Targeted browser tab manager for Experimental Voice YouTube Search.
+"""Targeted browser tab manager (FILO stack) & Spotify Web Connect bridge for Hand MPRIS.
 
 Supports two seamless modes so the 2-finger gesture always closes ONLY the exact
 YouTube tab opened by the last voice search (even if another tab is active, and

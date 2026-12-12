@@ -1,4 +1,4 @@
-"""Target resolvers for v0.2.0 flexible voice commands.
+"""Target resolvers for Hand MPRIS flexible voice commands.
 
 Resolves parsed VoiceCommands into direct playback / browser URLs consistently:
   - YouTube Music (artist radio/shuffle playlist, song, album, playlist via ytmusicapi)

@@ -33,12 +33,13 @@ APP_ID = "io.github.handmpris.Controller"
 class HandMprisApplication(Adw.Application):
     """Main GTK4 + Libadwaita application with Lavender theme."""
 
-    def __init__(self, config_path: Path | None = None) -> None:
+    def __init__(self, config_path: Path | None = None, mode_override: str = "") -> None:
         super().__init__(
             application_id=APP_ID,
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self._config_path = config_path
+        self._mode_override = mode_override
         self._window: HandMprisWindow | None = None
 
     def do_startup(self) -> None:
@@ -78,6 +79,8 @@ class HandMprisApplication(Adw.Application):
     def do_activate(self) -> None:
         if self._window is None:
             config = AppConfig.load(self._config_path)
+            if self._mode_override in ("mpris", "mouse", "picture"):
+                config.app_mode = self._mode_override
             self._window = HandMprisWindow(
                 application=self,
                 config=config,

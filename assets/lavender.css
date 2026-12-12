@@ -70,6 +70,11 @@ headerbar {
     color: #FFFFFF;
 }
 
+.status-countdown {
+    background-color: #9C36B5;
+    color: #FFFFFF;
+}
+
 .status-starting {
     background-color: #D8C7F7;
     color: #3D246C;
@@ -202,4 +207,18 @@ list.boxed-list > row:last-child {
     padding: 6px 10px;
     font-size: 0.84em;
     color: #3A2A59;
+}
+
+/* Experimental mode banner inside hero card */
+.mode-banner {
+    background-color: rgba(126, 87, 194, 0.14);
+    border: 1px solid #BFA6EB;
+    border-radius: 12px;
+    padding: 6px 10px;
+}
+
+.mode-banner-label {
+    font-size: 0.86em;
+    font-weight: 700;
+    color: #4D2E8A;
 }
