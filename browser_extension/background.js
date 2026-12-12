@@ -1,14 +1,18 @@
-// Hand MPRIS Tab Bridge (Chrome & Firefox Manifest V3)
-// Tracks ONLY the exact tabId opened by Hand MPRIS voice search so raising
-// 2 fingers closes that specific tab even if you switched to another tab,
-// and does nothing if you already closed it.
+// Hand MPRIS Tab Bridge v0.2.1 (Chrome & Firefox Manifest V3)
+// 1. Supports explicit tabId closing driven by Python's authoritative FILO stack
+//    (with backup stack in storage.session), never touching user tabs.
+// 2. Controls open.spotify.com tabs directly (Play/Pause/Next/Previous) as a
+//    fallback when Spotify Connect streams to another device and Chrome/Firefox
+//    unregisters its D-Bus MPRIS2 player.
 
 const BRIDGE_BASE = "http://127.0.0.1:38471";
-const STORAGE_KEY = "handMprisLastTabId";
+const EXT_VERSION = "0.2.1";
+const STORAGE_KEY = "handMprisOpenedTabStack";
+const SPOTIFY_URL_PATTERN = "https://open.spotify.com/*";
 const api = globalThis.browser || globalThis.chrome;
 
 let polling = false;
-let fallbackTabId = null;
+let fallbackStack = [];
 
 function detectBrowserName() {
   const ua = (navigator.userAgent || "").toLowerCase();
@@ -20,41 +24,154 @@ function detectBrowserName() {
   return "Browser";
 }
 
-async function getLastTabId() {
+async function getTabStack() {
   try {
     if (api.storage && api.storage.session) {
       const data = await api.storage.session.get(STORAGE_KEY);
-      if (typeof data[STORAGE_KEY] === "number") {
-        return data[STORAGE_KEY];
+      if (Array.isArray(data[STORAGE_KEY])) {
+        fallbackStack = data[STORAGE_KEY].filter((id) => typeof id === "number");
+        return [...fallbackStack];
       }
-      return null;
+      return [];
     }
   } catch (_err) {
-    // Fallback to in-memory variable
+    // Fallback to in-memory stack
   }
-  return fallbackTabId;
+  return [...fallbackStack];
 }
 
-async function setLastTabId(tabId) {
-  fallbackTabId = typeof tabId === "number" ? tabId : null;
+async function setTabStack(stack) {
+  fallbackStack = stack.filter((id) => typeof id === "number");
   try {
     if (api.storage && api.storage.session) {
-      if (fallbackTabId === null) {
-        await api.storage.session.remove(STORAGE_KEY);
-      } else {
-        await api.storage.session.set({ [STORAGE_KEY]: fallbackTabId });
-      }
+      await api.storage.session.set({ [STORAGE_KEY]: fallbackStack });
     }
   } catch (_err) {
     // Ignore storage errors
   }
 }
 
-// Clear tracked tabId immediately if the user manually closes that tab
+async function findSpotifyWebTab() {
+  try {
+    const tabs = await api.tabs.query({ url: [SPOTIFY_URL_PATTERN] });
+    if (!tabs || tabs.length === 0) return null;
+    // Prefer an active tab, then an audible tab, else the first open Spotify tab
+    return (
+      tabs.find((t) => t.active) ||
+      tabs.find((t) => t.audible) ||
+      tabs[0]
+    );
+  } catch (_err) {
+    return null;
+  }
+}
+
+// Injected directly into an open.spotify.com tab on demand (works even during Spotify Connect)
+function executeSpotifyWebControl(action) {
+  const playPauseBtn = document.querySelector('button[data-testid="control-button-playpause"]');
+  const nextBtn = document.querySelector('button[data-testid="control-button-skip-forward"]');
+  const prevBtn = document.querySelector('button[data-testid="control-button-skip-back"]');
+
+  const getLabel = (el) =>
+    ((el && (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent)) || "")
+      .trim()
+      .toLowerCase();
+
+  if (action === "play" || action === "pause") {
+    if (!playPauseBtn) {
+      return { ok: false, status: "no_controls", detail: "Spotify Web player controls not found" };
+    }
+    const label = getLabel(playPauseBtn);
+    const isPlaying = /\b(pause|pausar|pausieren|mettre en pause|detener|一時停止|暂停|пауза)\b/i.test(label);
+    const isPaused = /\b(play|tocar|reproduzir|reproducir|abspielen|lecture|再生|播放|воспроизвести)\b/i.test(label);
+
+    if (action === "play") {
+      if (isPlaying && !isPaused) {
+        return { ok: true, status: "ok", detail: "Play → Spotify Web (already playing)" };
+      }
+      playPauseBtn.click();
+      return { ok: true, status: "ok", detail: "Play → Spotify Web" };
+    }
+
+    if (action === "pause") {
+      if (isPaused && !isPlaying) {
+        return { ok: true, status: "ok", detail: "Pause → Spotify Web (already paused)" };
+      }
+      playPauseBtn.click();
+      return { ok: true, status: "ok", detail: "Pause → Spotify Web" };
+    }
+  }
+
+  if (action === "next") {
+    if (!nextBtn) {
+      return { ok: false, status: "no_controls", detail: "Spotify Web Next button not found" };
+    }
+    nextBtn.click();
+    return { ok: true, status: "ok", detail: "Next → Spotify Web" };
+  }
+
+  if (action === "previous") {
+    if (!prevBtn) {
+      return { ok: false, status: "no_controls", detail: "Spotify Web Previous button not found" };
+    }
+    prevBtn.click();
+    return { ok: true, status: "ok", detail: "Previous → Spotify Web" };
+  }
+
+  return { ok: false, status: "unsupported", detail: `Unsupported action: ${action}` };
+}
+
+async function handleSpotifyMediaCommand(cmd) {
+  const action = String(cmd.command || "").toLowerCase();
+  const tab = await findSpotifyWebTab();
+  if (!tab || typeof tab.id !== "number") {
+    await sendAck({
+      id: cmd.id,
+      ok: false,
+      status: "no_tab",
+      detail: "No Spotify Web tab open",
+    });
+    return;
+  }
+
+  try {
+    const results = await api.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: executeSpotifyWebControl,
+      args: [action],
+    });
+    const outcome = results && results[0] && results[0].result;
+    if (outcome && outcome.ok) {
+      await sendAck({
+        id: cmd.id,
+        ok: true,
+        status: outcome.status || "ok",
+        detail: outcome.detail || `${action} → Spotify Web`,
+      });
+    } else {
+      await sendAck({
+        id: cmd.id,
+        ok: false,
+        status: (outcome && outcome.status) || "error",
+        detail: (outcome && outcome.detail) || "Spotify Web control failed",
+      });
+    }
+  } catch (err) {
+    await sendAck({
+      id: cmd.id,
+      ok: false,
+      status: "error",
+      detail: `Spotify Web script error: ${String(err)}`,
+    });
+  }
+}
+
+// Immediately prune any tracked tab the user closes manually
 api.tabs.onRemoved.addListener(async (removedTabId) => {
-  const lastId = await getLastTabId();
-  if (lastId !== null && removedTabId === lastId) {
-    await setLastTabId(null);
+  const stack = await getTabStack();
+  const next = stack.filter((id) => id !== removedTabId);
+  if (next.length !== stack.length) {
+    await setTabStack(next);
   }
 });
 
@@ -75,12 +192,26 @@ async function handleCommand(cmd) {
     return;
   }
 
+  if (cmd.action === "media") {
+    await handleSpotifyMediaCommand(cmd);
+    return;
+  }
+
   if (cmd.action === "open" && typeof cmd.url === "string") {
     try {
       const tab = await api.tabs.create({ url: cmd.url, active: true });
       if (tab && typeof tab.id === "number") {
-        await setLastTabId(tab.id);
-        await sendAck({ id: cmd.id, ok: true, status: "opened", tabId: tab.id });
+        const stack = await getTabStack();
+        const deduped = stack.filter((id) => id !== tab.id);
+        deduped.push(tab.id);
+        await setTabStack(deduped);
+        await sendAck({
+          id: cmd.id,
+          ok: true,
+          status: "opened",
+          tabId: tab.id,
+          remaining: deduped.length,
+        });
       } else {
         await sendAck({ id: cmd.id, ok: false, status: "error" });
       }
@@ -91,22 +222,63 @@ async function handleCommand(cmd) {
   }
 
   if (cmd.action === "close") {
-    const lastId = await getLastTabId();
-    if (lastId === null) {
-      await sendAck({ id: cmd.id, ok: true, status: "already_closed" });
+    // Mode A: Explicit tabId provided by Python's authoritative FILO stack
+    if (typeof cmd.tabId === "number") {
+      const targetId = cmd.tabId;
+      const stack = await getTabStack();
+      const nextStack = stack.filter((id) => id !== targetId);
+      // Persist updated stack BEFORE tabs.remove to avoid racing with onRemoved
+      await setTabStack(nextStack);
+      try {
+        await api.tabs.get(targetId);
+        await api.tabs.remove(targetId);
+        await sendAck({
+          id: cmd.id,
+          ok: true,
+          status: "closed",
+          tabId: targetId,
+          remaining: nextStack.length,
+        });
+      } catch (_err) {
+        await sendAck({
+          id: cmd.id,
+          ok: true,
+          status: "already_closed",
+          tabId: targetId,
+          remaining: nextStack.length,
+        });
+      }
       return;
     }
-    try {
-      // Verify tab still exists, then close ONLY that exact tabId (even in background)
-      await api.tabs.get(lastId);
-      await api.tabs.remove(lastId);
-      await setLastTabId(null);
-      await sendAck({ id: cmd.id, ok: true, status: "closed", tabId: lastId });
-    } catch (_err) {
-      // Tab was already closed manually -> do nothing!
-      await setLastTabId(null);
-      await sendAck({ id: cmd.id, ok: true, status: "already_closed" });
+
+    // Mode B: Fallback pop from extension's own FILO stack
+    const stack = await getTabStack();
+    while (stack.length > 0) {
+      const targetId = stack.pop();
+      await setTabStack(stack);
+      try {
+        await api.tabs.get(targetId);
+        await api.tabs.remove(targetId);
+        await sendAck({
+          id: cmd.id,
+          ok: true,
+          status: "closed",
+          tabId: targetId,
+          remaining: stack.length,
+        });
+        return;
+      } catch (_err) {
+        // Tab was already closed manually; keep popping next app-opened tab
+      }
     }
+
+    await setTabStack([]);
+    await sendAck({
+      id: cmd.id,
+      ok: true,
+      status: "already_closed",
+      remaining: 0,
+    });
   }
 }
 
@@ -118,9 +290,14 @@ async function pollLoop() {
   try {
     while (true) {
       try {
+        const spotifyTab = await findSpotifyWebTab();
         const resp = await fetch(`${BRIDGE_BASE}/poll`, {
           method: "GET",
-          headers: { "X-Browser": browserName },
+          headers: {
+            "X-Browser": browserName,
+            "X-Ext-Version": EXT_VERSION,
+            "X-Spotify-Web": spotifyTab ? "1" : "0",
+          },
         });
         if (resp.ok) {
           const cmd = await resp.json();

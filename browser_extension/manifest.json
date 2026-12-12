@@ -1,15 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Hand MPRIS Tab Bridge",
-  "version": "0.1.0",
-  "description": "Lets Hand MPRIS open YouTube voice-search tabs in your browser and close that exact tab with a 2-finger gesture even when another tab is active.",
+  "version": "0.2.1",
+  "description": "Lets Hand MPRIS open voice-command tabs, close them in FILO order with 2 fingers, and control Spotify Web (including Spotify Connect sessions) when MPRIS is absent.",
   "permissions": [
     "tabs",
     "storage",
-    "alarms"
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
-    "http://127.0.0.1:38471/*"
+    "http://127.0.0.1:38471/*",
+    "https://open.spotify.com/*"
   ],
   "background": {
     "service_worker": "background.js"

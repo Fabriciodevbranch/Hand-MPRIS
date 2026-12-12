@@ -22,6 +22,7 @@ from hand_mpris.camera import CameraDevice, list_cameras
 from hand_mpris.config import AppConfig
 from hand_mpris.gestures import GestureEvent, GestureSnapshot
 from hand_mpris.mpris import ActionResult, MprisController, PlayerInfo
+from hand_mpris.resolvers import DEFAULT_MUSIC_PLATFORMS, SEARCH_ENGINES
 from hand_mpris.service import GestureService, ServiceStatus
 from hand_mpris.tracker import HandFrame
 from hand_mpris.ui.overlay import render_preview_overlay
@@ -68,6 +69,7 @@ class HandMprisWindow(Adw.ApplicationWindow):
         )
 
         self._build_ui()
+        self._service.ensure_bridge_started()
         self._refresh_cameras(initial=True)
         self._refresh_players()
         self._sync_widgets_from_config()
@@ -409,23 +411,47 @@ class HandMprisWindow(Adw.ApplicationWindow):
     def _build_experimental_group(self) -> Gtk.Widget:
         group = Adw.PreferencesGroup(
             title="Experimental Features",
-            description="Disabled by default — opt in manually to test voice-controlled YouTube playback",
+            description="Disabled by default — opt in to enable flexible voice commands &amp; tab control",
         )
 
         self._voice_enable_row = Adw.SwitchRow(
-            title="One-Finger Voice YouTube Search",
-            subtitle="Raise 1 finger to speak &amp; close to play; raise 2 fingers to close that exact tab",
+            title="One-Finger Voice Assistant",
+            subtitle="Play music (YT Music), videos (YouTube), open websites, search Google, or control MPRIS",
         )
         self._voice_enable_row.connect("notify::active", self._on_setting_changed)
         group.add(self._voice_enable_row)
 
-        # Browser selector for YouTube playback
+        # Default "Play" platform selector (YouTube Music default vs YouTube Video)
+        self._music_platform_model = Gtk.StringList()
+        for _key, label in DEFAULT_MUSIC_PLATFORMS:
+            self._music_platform_model.append(label)
+        self._music_platform_row = Adw.ComboRow(
+            title='Default "Play" Platform',
+            subtitle='Say "at/on/no YouTube" anytime to switch explicitly to YouTube Video',
+            model=self._music_platform_model,
+        )
+        self._music_platform_row.connect("notify::selected", self._on_music_platform_selected)
+        group.add(self._music_platform_row)
+
+        # Web search engine selector (Google default vs DuckDuckGo)
+        self._search_engine_model = Gtk.StringList()
+        for _key, label in SEARCH_ENGINES:
+            self._search_engine_model.append(label)
+        self._search_engine_row = Adw.ComboRow(
+            title="Web Search Engine",
+            subtitle='Used for "search / pesquisar ..." and fallback site queries',
+            model=self._search_engine_model,
+        )
+        self._search_engine_row.connect("notify::selected", self._on_search_engine_selected)
+        group.add(self._search_engine_row)
+
+        # Browser selector for playback & websites
         self._browser_model = Gtk.StringList()
         for opt in self._browsers:
             self._browser_model.append(opt.label)
         self._browser_row = Adw.ComboRow(
-            title="YouTube Playback Browser",
-            subtitle="Browser used to open the best-matching YouTube video",
+            title="Browser for Voice Actions",
+            subtitle="Browser used for YouTube Music, YouTube, websites, and web searches",
             model=self._browser_model,
         )
         self._browser_row.connect("notify::selected", self._on_browser_selected)
@@ -496,9 +522,9 @@ class HandMprisWindow(Adw.ApplicationWindow):
             ("Slide Right", "Previous Track"),
             ("Move Up", "Volume + (Stepwise)"),
             ("Move Down", "Volume − (Stepwise)"),
-            ("1 Finger Open", "Mic Listen (Exp.)"),
-            ("1 Finger → Close", "Play YouTube (Exp.)"),
-            ("2 Fingers Open", "Close YouTube Tab (Exp.)"),
+            ("1 Finger Open", "Voice Listen (Exp.)"),
+            ("1 Finger → Close", "Run Voice Command (Exp.)"),
+            ("2 Fingers Open", "Close Voice Tab (Exp.)"),
         ]
         for idx, (gesture, action) in enumerate(items):
             chip = Gtk.Label(label=f"{gesture}  →  {action}", xalign=0.0)
@@ -528,16 +554,32 @@ class HandMprisWindow(Adw.ApplicationWindow):
             self._pose_resp_scale.set_value(self._config.pose_responsiveness * 100.0)
             self._cooldown_scale.set_value(self._config.swipe_cooldown_sec)
 
-            # Experimental voice search controls
+            # Experimental voice assistant controls
             exp_on = self._config.experimental_voice_search
             auto_on = self._config.voice_auto_language
             self._voice_enable_row.set_active(exp_on)
             self._auto_lang_row.set_active(auto_on)
+            self._music_platform_row.set_sensitive(exp_on)
+            self._search_engine_row.set_sensitive(exp_on)
             self._browser_row.set_sensitive(exp_on)
             self._auto_lang_row.set_sensitive(exp_on)
             self._whisper_model_row.set_sensitive(exp_on and auto_on)
             self._lang_row.set_sensitive(exp_on and not auto_on)
             self._tab_bridge_row.set_sensitive(exp_on)
+
+            plat_idx = 0
+            for idx, (key, _lbl) in enumerate(DEFAULT_MUSIC_PLATFORMS):
+                if key == self._config.voice_default_music_service:
+                    plat_idx = idx
+                    break
+            self._music_platform_row.set_selected(plat_idx)
+
+            eng_idx = 0
+            for idx, (key, _lbl) in enumerate(SEARCH_ENGINES):
+                if key == self._config.voice_search_engine:
+                    eng_idx = idx
+                    break
+            self._search_engine_row.set_selected(eng_idx)
 
             whisper_idx = 0
             for idx, (size, _lbl) in enumerate(WHISPER_MODELS):
@@ -631,6 +673,8 @@ class HandMprisWindow(Adw.ApplicationWindow):
 
         if active is not None:
             self._player_value.set_label(f"{active.short_name} ({active.playback_status})")
+        elif self._service.has_spotify_web_tab:
+            self._player_value.set_label("Spotify Web (Connect)")
         else:
             self._player_value.set_label("No player active")
 
@@ -705,6 +749,22 @@ class HandMprisWindow(Adw.ApplicationWindow):
             self._config.preferred_player = self._players[idx - 1].bus_name
         self._apply_and_save_config()
 
+    def _on_music_platform_selected(self, row: Adw.ComboRow, _pspec) -> None:
+        if self._updating_ui:
+            return
+        idx = row.get_selected()
+        if 0 <= idx < len(DEFAULT_MUSIC_PLATFORMS):
+            self._config.voice_default_music_service = DEFAULT_MUSIC_PLATFORMS[idx][0]
+            self._apply_and_save_config()
+
+    def _on_search_engine_selected(self, row: Adw.ComboRow, _pspec) -> None:
+        if self._updating_ui:
+            return
+        idx = row.get_selected()
+        if 0 <= idx < len(SEARCH_ENGINES):
+            self._config.voice_search_engine = SEARCH_ENGINES[idx][0]
+            self._apply_and_save_config()
+
     def _on_browser_selected(self, row: Adw.ComboRow, _pspec) -> None:
         if self._updating_ui:
             return
@@ -733,9 +793,19 @@ class HandMprisWindow(Adw.ApplicationWindow):
     def _update_experimental_subtitles(self) -> None:
         if hasattr(self, "_tab_bridge_row"):
             if self._service.is_extension_connected:
-                self._tab_bridge_row.set_subtitle(
-                    "Extension connected — 2 fingers closes the exact background tab in your browser"
-                )
+                ext_ver = self._service.extension_version
+                if ext_ver and ext_ver >= "0.2.1":
+                    self._tab_bridge_row.set_subtitle(
+                        f"Extension v{ext_ver} connected — FILO tab stack &amp; Spotify Web Connect ready"
+                    )
+                elif ext_ver and ext_ver >= "0.2.0":
+                    self._tab_bridge_row.set_subtitle(
+                        f"Extension v{ext_ver} connected — reload in chrome://extensions for Spotify Web Connect"
+                    )
+                else:
+                    self._tab_bridge_row.set_subtitle(
+                        "Extension connected (outdated — click Reload in chrome://extensions)"
+                    )
             else:
                 self._tab_bridge_row.set_subtitle(
                     "Managed window mode — load browser_extension/ in Chrome/Firefox for in-browser tabs"
@@ -826,6 +896,12 @@ class HandMprisWindow(Adw.ApplicationWindow):
             Gtk.License.BSD_3,
             None,
         )
+        about.add_legal_section(
+            "ytmusicapi",
+            "sigma67 &amp; Contributors",
+            Gtk.License.MIT_X11,
+            None,
+        )
         about.present(self)
 
     def _on_open_extension_folder(self, _btn: Gtk.Button) -> None:
@@ -850,6 +926,8 @@ class HandMprisWindow(Adw.ApplicationWindow):
         self._config.voice_auto_language = self._auto_lang_row.get_active()
         exp_on = self._config.experimental_voice_search
         auto_on = self._config.voice_auto_language
+        self._music_platform_row.set_sensitive(exp_on)
+        self._search_engine_row.set_sensitive(exp_on)
         self._browser_row.set_sensitive(exp_on)
         self._auto_lang_row.set_sensitive(exp_on)
         self._whisper_model_row.set_sensitive(exp_on and auto_on)

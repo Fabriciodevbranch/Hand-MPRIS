@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hand-mpris"
-version = "0.1.0"
+version = "0.2.0"
 description = "Control Linux MPRIS media players using webcam hand gestures with a Lavender GTK4 UI."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -19,6 +19,7 @@ dependencies = [
     "SpeechRecognition>=3.10.0",
     "sounddevice>=0.5.0",
     "faster-whisper>=1.1.0",
+    "ytmusicapi>=1.10.0",
 ]
 
 [project.optional-dependencies]

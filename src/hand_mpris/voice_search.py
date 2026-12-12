@@ -23,7 +23,9 @@ import numpy as np
 import sounddevice as sd
 import speech_recognition as sr
 
+from hand_mpris.resolvers import resolve_voice_command
 from hand_mpris.tab_manager import ManagedTabManager, TabActionResult
+from hand_mpris.voice_intents import VoiceIntent, parse_voice_command
 from hand_mpris.whisper_stt import LANGUAGE_LABELS, WhisperAutoSTT
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,8 @@ class VoiceSearchResult:
     browser_used: str
     detail: str
     detected_language: str = ""
+    intent: str = ""
+    target_url: str = ""
 
 
 def list_browsers(
@@ -426,10 +430,14 @@ class VoiceSearchController:
         language: str,
         auto_language: bool = False,
         whisper_model: str = "base",
+        default_music_service: str = "ytmusic",
+        search_engine: str = "google",
+        custom_site_shortcuts: dict[str, str] | None = None,
+        on_media_command: Callable[[str], Any] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_complete: Callable[[VoiceSearchResult], None] | None = None,
     ) -> None:
-        """Release mic immediately and run STT -> YouTube -> Browser in a worker thread."""
+        """Release mic immediately and run STT -> Intent Router -> Action in a worker thread."""
         pcm = self._recorder.stop()
         sample_rate = self._recorder.sample_rate
 
@@ -468,23 +476,82 @@ class VoiceSearchController:
                 if detected_lang
                 else ""
             )
+
+            cmd = parse_voice_command(
+                text,
+                default_music_service=default_music_service,
+            )
+
+            # 1. Direct MPRIS voice command (pause, resume, next, previous, volume +/-)
+            if cmd.intent == VoiceIntent.MEDIA_CONTROL and on_media_command is not None:
+                if on_status:
+                    on_status(f"{lang_prefix}MPRIS: {cmd.media_action}…")
+                mpris_res = on_media_command(cmd.media_action)
+                ok = bool(getattr(mpris_res, "ok", True))
+                mpris_detail = str(getattr(mpris_res, "detail", cmd.media_action))
+                res = VoiceSearchResult(
+                    ok=ok,
+                    transcript=text,
+                    match=None,
+                    browser_used="MPRIS",
+                    detail=f"{lang_prefix}Voice → {mpris_detail}",
+                    detected_language=detected_lang,
+                    intent=cmd.intent.value,
+                )
+                if on_complete:
+                    on_complete(res)
+                return
+
+            # 2. Browser-based intents: YouTube Music, YouTube Video, Website, Web Search
+            progress_labels = {
+                VoiceIntent.PLAY_MUSIC: f'{lang_prefix}YouTube Music: "{cmd.query}"…',
+                VoiceIntent.PLAY_VIDEO: f'{lang_prefix}YouTube: "{cmd.query}"…',
+                VoiceIntent.OPEN_WEBSITE: f'{lang_prefix}Opening site: "{cmd.query}"…',
+                VoiceIntent.WEB_SEARCH: f'{lang_prefix}Searching: "{cmd.query}"…',
+            }
             if on_status:
-                on_status(f'{lang_prefix}Searching YouTube: "{text}"…')
-            match = search_youtube_best_match(text)
-            tab_res = self._tab_manager.open_url(match.url, browser_cmd=browser_cmd)
+                on_status(progress_labels.get(cmd.intent, f'{lang_prefix}"{cmd.query}"…'))
+
+            target = resolve_voice_command(
+                cmd,
+                youtube_video_resolver=search_youtube_best_match,
+                search_engine=search_engine,
+                custom_site_shortcuts=custom_site_shortcuts,
+                language=detected_lang or language,
+            )
+            if target is None:
+                res = VoiceSearchResult(
+                    ok=False,
+                    transcript=text,
+                    match=None,
+                    browser_used="",
+                    detail=f'{lang_prefix}Could not understand command: "{text}"',
+                    detected_language=detected_lang,
+                    intent=cmd.intent.value,
+                )
+                if on_complete:
+                    on_complete(res)
+                return
+
+            tab_res = self._tab_manager.open_url(target.url, browser_cmd=browser_cmd)
+            short_title = (
+                target.title if len(target.title) <= 34 else target.title[:31] + "…"
+            )
             if tab_res.ok:
-                short_title = match.title if len(match.title) <= 34 else match.title[:31] + "…"
-                detail = f'{lang_prefix}Playing "{short_title}" ({tab_res.detail})'
+                detail = f"{lang_prefix}{target.source} → {short_title}"
             else:
                 detail = tab_res.detail
 
+            compat_match = YouTubeMatch(video_id="", title=target.title, url=target.url)
             res = VoiceSearchResult(
                 ok=tab_res.ok,
                 transcript=text,
-                match=match,
+                match=compat_match,
                 browser_used=tab_res.detail,
                 detail=detail,
                 detected_language=detected_lang,
+                intent=cmd.intent.value,
+                target_url=target.url,
             )
             if on_complete:
                 on_complete(res)
