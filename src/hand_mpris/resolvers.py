@@ -20,6 +20,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from hand_mpris import __version__
 from hand_mpris.voice_intents import VoiceCommand, VoiceIntent
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ _DOMAIN_RE = re.compile(
 )
 
 _WIKIDATA_HEADERS = {
-    "User-Agent": "HandMPRIS/0.2.0 (https://github.com/Fabriciodevbranch/Hand-MPRIS)",
+    "User-Agent": f"HandMPRIS/{__version__} (https://github.com/Fabriciodevbranch/Hand-MPRIS)",
     "Accept": "application/json",
 }
 

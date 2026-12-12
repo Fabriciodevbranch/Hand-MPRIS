@@ -116,7 +116,7 @@ def classify_hand_pose(landmarks: Sequence[Sequence[float]]) -> HandPose:
         d_pip_wrist = _dist2d(pip, wrist)
         d_mcp_wrist = _dist2d(mcp, wrist)
         d_tip_mcp_norm = _dist2d(tip, mcp) / palm_size
-extraction
+
         if d_tip_wrist > d_pip_wrist * 1.12 and d_tip_mcp_norm > 0.45:
             extended += 1
         elif (
