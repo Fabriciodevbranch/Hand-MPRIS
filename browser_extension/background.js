@@ -1,12 +1,12 @@
-// Hand MPRIS Tab Bridge v0.3.0 (Chrome & Firefox Manifest V3)
+// Hand MPRIS Tab Bridge v1.0.0 (Chrome & Firefox Manifest V3)
 // 1. Supports explicit tabId closing driven by Python's authoritative FILO stack
 //    (with backup stack in storage.session), never touching user tabs.
 // 2. Controls open.spotify.com tabs directly (Play/Pause/Next/Previous) as a
 //    fallback when Spotify Connect streams to another device and Chrome/Firefox
-//    unregisters its D-Bus MPRIS2 player.
+//    unregisters its D-Bus MPRIS2 / Windows media session.
 
 const BRIDGE_BASE = "http://127.0.0.1:38471";
-const EXT_VERSION = "0.3.0";
+const EXT_VERSION = "1.0.0";
 const STORAGE_KEY = "handMprisOpenedTabStack";
 const INSTANCE_KEY = "handMprisInstanceId";
 const SPOTIFY_URL_PATTERN = "https://open.spotify.com/*";

@@ -15,6 +15,7 @@ import numpy as np
 
 from hand_mpris.config import AppConfig
 from hand_mpris.gestures import HandPose, classify_hand_pose, compute_palm_metrics
+from hand_mpris.platform_info import is_windows
 from hand_mpris.tracker import HandFrame
 
 logger = logging.getLogger(__name__)
@@ -37,9 +38,49 @@ class PictureSnapshot:
     flash_alpha: float = 0.0
 
 
+def _get_windows_pictures_dir() -> Path | None:
+    """Resolve the user's Pictures folder via Win32 SHGetKnownFolderPath(FOLDERID_Pictures)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        # FOLDERID_Pictures = {33E28130-4E1E-4676-835A-98395C3BC3BB}
+        folder_id = _GUID(
+            0x33E28130,
+            0x4E1E,
+            0x4676,
+            (ctypes.c_ubyte * 8)(0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB),
+        )
+        p_path = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(folder_id), 0, None, ctypes.byref(p_path)
+        )
+        if hr == 0 and p_path.value:
+            resolved = Path(p_path.value)
+            ctypes.windll.ole32.CoTaskMemFree(p_path)
+            return resolved
+    except Exception:
+        pass
+    return None
+
+
 def get_user_pictures_dir() -> Path:
-    """Resolve the user's XDG Pictures directory (works on localized Linux desktops)."""
-    # 1. Try xdg-user-dir PICTURES
+    """Resolve the user's Pictures directory across Linux (XDG) and Windows (Known Folders)."""
+    if is_windows():
+        win_pic = _get_windows_pictures_dir()
+        if win_pic is not None:
+            return win_pic
+        return Path.home() / "Pictures"
+
+    # 1. Linux: try xdg-user-dir PICTURES
     try:
         out = subprocess.check_output(
             ["xdg-user-dir", "PICTURES"],

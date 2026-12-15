@@ -11,7 +11,7 @@ from pathlib import Path
 
 from hand_mpris.camera import list_cameras
 from hand_mpris.config import AppConfig
-from hand_mpris.mpris import MprisController
+from hand_mpris.mpris import create_media_controller
 from hand_mpris.service import GestureService
 
 
@@ -72,10 +72,10 @@ def _run_headless(args: argparse.Namespace) -> int:
         config.app_mode = args.mode
     config.show_preview = False
 
-    mpris = MprisController()
+    media_ctrl = create_media_controller()
     service = GestureService(
         config=config,
-        mpris=mpris,
+        mpris=media_ctrl,
         on_status=lambda s: logging.info("Status [%s]: %s (%s)", s.app_mode, s.state, s.camera_path or s.error),
         on_action=lambda e, r: logging.info(
             "Action: %s -> %s",
@@ -91,7 +91,8 @@ def _run_headless(args: argparse.Namespace) -> int:
         stop_flag = True
 
     signal.signal(signal.SIGINT, _handle_sig)
-    signal.signal(signal.SIGTERM, _handle_sig)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sig)
 
     service.start()
     try:
@@ -99,7 +100,7 @@ def _run_headless(args: argparse.Namespace) -> int:
             time.sleep(0.2)
     finally:
         service.shutdown()
-        mpris.close()
+        media_ctrl.close()
     return 0
 
 
@@ -113,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_cameras:
         cams = list_cameras()
         if not cams:
-            print("No usable V4L2 video capture cameras found.")
+            print("No usable video capture cameras found.")
         for cam in cams:
             print(f"{cam.path}\t{cam.name}")
         return 0
@@ -121,11 +122,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.headless:
         return _run_headless(args)
 
-    # Launch Lavender GTK4 + Libadwaita desktop interface
-    from hand_mpris.ui.app import HandMprisApplication
+    # Launch cross-platform PySide6 desktop interface
+    from hand_mpris.ui.app import run_gui
 
-    app = HandMprisApplication(config_path=args.config, mode_override=args.mode)
-    return int(app.run([]))
+    return run_gui(config_path=args.config, mode_override=args.mode)
 
 
 if __name__ == "__main__":

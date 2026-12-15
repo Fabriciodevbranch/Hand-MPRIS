@@ -1,3 +1,3 @@
-"""Hand-gesture MPRIS2 controller with Voice Assistant, Mouse Mode & Picture Capture."""
+"""Cross-platform hand-gesture media, voice, mouse & photo controller."""
 
-__version__ = "0.3.0"
+__version__ = "1.0.0"

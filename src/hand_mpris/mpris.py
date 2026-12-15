@@ -16,8 +16,15 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-from dbus_next import BusType, Message, MessageType, Variant
-from dbus_next.aio import MessageBus
+try:
+    from dbus_next import BusType, Message, MessageType, Variant
+    from dbus_next.aio import MessageBus
+except ImportError:  # pragma: no cover - Windows / non-D-Bus environments
+    BusType = None  # type: ignore[assignment]
+    Message = None  # type: ignore[assignment]
+    MessageType = None  # type: ignore[assignment]
+    Variant = None  # type: ignore[assignment]
+    MessageBus = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +205,8 @@ class MprisController:
         return fut.result(timeout=timeout)
 
     async def _ensure_bus(self) -> MessageBus:
+        if MessageBus is None or BusType is None:
+            raise RuntimeError("dbus-next is only available on Linux D-Bus sessions")
         if self._bus is None or not self._bus.connected:
             self._bus = await MessageBus(bus_type=BusType.SESSION).connect()
         return self._bus
@@ -546,3 +555,14 @@ class MprisController:
             pass
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=1.5)
+
+
+def create_media_controller():
+    """Return the native media controller for the active OS (Linux MPRIS2 or Windows GSMTC)."""
+    from hand_mpris.platform_info import is_windows
+
+    if is_windows():
+        from hand_mpris.windows_media import WindowsMediaController
+
+        return WindowsMediaController()
+    return MprisController()

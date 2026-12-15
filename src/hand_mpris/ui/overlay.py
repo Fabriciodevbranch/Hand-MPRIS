@@ -12,6 +12,7 @@ from hand_mpris.gestures import GestureSnapshot, HandPose
 from hand_mpris.mouse_gestures import MouseSnapshot
 from hand_mpris.picture_mode import PictureSnapshot
 from hand_mpris.tracker import HAND_CONNECTIONS, HandFrame
+from hand_mpris.ui.themes import get_theme
 
 # BGR colors matching the Lavender palette
 _COLOR_SKELETON = (232, 185, 206)     # Soft lavender line
@@ -33,27 +34,33 @@ def _draw_hand_skeleton(
     canvas: np.ndarray,
     hand_frame: HandFrame,
     is_closed: bool = False,
+    skeleton_color: tuple[int, int, int] = _COLOR_SKELETON,
+    joint_color: tuple[int, int, int] = _COLOR_JOINT,
 ) -> list[tuple[int, int]] | None:
     if hand_frame.landmarks is None:
         return None
     h, w = canvas.shape[:2]
     pts_px = [(int(x * w), int(y * h)) for x, y, _ in hand_frame.landmarks]
     for a, b in HAND_CONNECTIONS:
-        cv2.line(canvas, pts_px[a], pts_px[b], _COLOR_SKELETON, 2, cv2.LINE_AA)
+        cv2.line(canvas, pts_px[a], pts_px[b], skeleton_color, 2, cv2.LINE_AA)
 
     tip_color = _COLOR_TIP_CLOSED if is_closed else _COLOR_TIP_OPEN
     for idx, (px, py) in enumerate(pts_px):
         radius = 5 if idx in _FINGERTIP_IDS else 3
-        color = tip_color if idx in _FINGERTIP_IDS else _COLOR_JOINT
+        color = tip_color if idx in _FINGERTIP_IDS else joint_color
         cv2.circle(canvas, (px, py), radius, color, -1, cv2.LINE_AA)
     return pts_px
 
 
-def _draw_bottom_caption(canvas: np.ndarray, text: str) -> None:
+def _draw_bottom_caption(
+    canvas: np.ndarray,
+    text: str,
+    badge_bgr: tuple[int, int, int] = (78, 48, 112),
+) -> None:
     if not text:
         return
     h, w = canvas.shape[:2]
-    cv2.rectangle(canvas, (12, h - 42), (min(w - 12, 460), h - 12), (78, 48, 112), -1)
+    cv2.rectangle(canvas, (12, h - 42), (min(w - 12, 460), h - 12), badge_bgr, -1)
     cv2.putText(
         canvas,
         text[:52],
@@ -76,10 +83,16 @@ def render_preview_overlay(
     circular_volume: bool = False,
     mouse_tracking_mode: str = "relative",
     mouse_active_margin: float = 0.15,
+    theme_key: str = "lavender",
 ) -> np.ndarray:
-    """Return an RGB frame with mode-appropriate Lavender-themed tracking overlays."""
+    """Return an RGB frame with mode- and theme-appropriate tracking overlays."""
     canvas = bgr_frame.copy()
     h, w = canvas.shape[:2]
+    theme = get_theme(theme_key)
+    skel_bgr = theme.overlay_skeleton_bgr
+    joint_bgr = theme.overlay_joint_bgr
+    trail_bgr = theme.overlay_trail_bgr
+    badge_bgr = theme.overlay_badge_bgr
 
     if isinstance(snapshot, MouseSnapshot):
         return _render_mouse_overlay(
@@ -89,6 +102,10 @@ def render_preview_overlay(
             last_action_text=last_action_text,
             tracking_mode=mouse_tracking_mode,
             active_margin=mouse_active_margin,
+            skel_bgr=skel_bgr,
+            joint_bgr=joint_bgr,
+            trail_bgr=trail_bgr,
+            badge_bgr=badge_bgr,
         )
 
     if isinstance(snapshot, PictureSnapshot):
@@ -97,6 +114,9 @@ def render_preview_overlay(
             hand_frame,
             snapshot,
             last_action_text=last_action_text,
+            skel_bgr=skel_bgr,
+            joint_bgr=joint_bgr,
+            badge_bgr=badge_bgr,
         )
 
     # ------------------------------------------------------------------
@@ -111,7 +131,7 @@ def render_preview_overlay(
         pts = [(int(x * w), int(y * h)) for x, y in snapshot.trail]
         for i in range(1, len(pts)):
             thickness = max(1, int(1 + 3 * (i / len(pts))))
-            cv2.line(canvas, pts[i - 1], pts[i], _COLOR_TRAIL, thickness, cv2.LINE_AA)
+            cv2.line(canvas, pts[i - 1], pts[i], trail_bgr, thickness, cv2.LINE_AA)
 
     # Draw circular index-finger volume arc trail + dial center when active
     if circular_volume and len(snapshot.circle_trail) >= 2:
@@ -123,9 +143,15 @@ def render_preview_overlay(
             ccx = int(snapshot.circle_center[0] * w)
             ccy = int(snapshot.circle_center[1] * h)
             cv2.circle(canvas, (ccx, ccy), 6, (255, 235, 255), 2, cv2.LINE_AA)
-            cv2.circle(canvas, (ccx, ccy), 22, (210, 150, 240), 1, cv2.LINE_AA)
+            cv2.circle(canvas, (ccx, ccy), 22, trail_bgr, 1, cv2.LINE_AA)
 
-    _draw_hand_skeleton(canvas, hand_frame, is_closed=(snapshot.pose == HandPose.CLOSED))
+    _draw_hand_skeleton(
+        canvas,
+        hand_frame,
+        is_closed=(snapshot.pose == HandPose.CLOSED),
+        skeleton_color=skel_bgr,
+        joint_color=joint_bgr,
+    )
 
     # Draw palm centroid indicator
     if snapshot.palm_center is not None:
@@ -134,7 +160,7 @@ def render_preview_overlay(
 
     # Top-left pose badge
     pose_label = f"Hand: {snapshot.pose.value}"
-    cv2.rectangle(canvas, (12, 12), (240, 42), (65, 40, 88), -1)
+    cv2.rectangle(canvas, (12, 12), (240, 42), badge_bgr, -1)
     cv2.putText(
         canvas,
         pose_label,
@@ -161,7 +187,7 @@ def render_preview_overlay(
             cv2.LINE_AA,
         )
 
-    _draw_bottom_caption(canvas, last_action_text)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
 
@@ -172,6 +198,10 @@ def _render_mouse_overlay(
     last_action_text: str,
     tracking_mode: str,
     active_margin: float,
+    skel_bgr: tuple[int, int, int] = _COLOR_SKELETON,
+    joint_bgr: tuple[int, int, int] = _COLOR_JOINT,
+    trail_bgr: tuple[int, int, int] = _COLOR_TRAIL,
+    badge_bgr: tuple[int, int, int] = (65, 40, 88),
 ) -> np.ndarray:
     h, w = canvas.shape[:2]
 
@@ -187,9 +217,11 @@ def _render_mouse_overlay(
         pts = [(int(x * w), int(y * h)) for x, y in snapshot.trail]
         for i in range(1, len(pts)):
             thickness = max(1, int(1 + 3 * (i / len(pts))))
-            cv2.line(canvas, pts[i - 1], pts[i], _COLOR_TRAIL, thickness, cv2.LINE_AA)
+            cv2.line(canvas, pts[i - 1], pts[i], trail_bgr, thickness, cv2.LINE_AA)
 
-    pts_px = _draw_hand_skeleton(canvas, hand_frame, is_closed=False)
+    pts_px = _draw_hand_skeleton(
+        canvas, hand_frame, is_closed=False, skeleton_color=skel_bgr, joint_color=joint_bgr
+    )
 
     # Highlight pinch circles (Thumb+Index = Left, Thumb+Middle = Right)
     if pts_px is not None:
@@ -221,7 +253,7 @@ def _render_mouse_overlay(
 
     # Top-left mode badge
     badge_text = f"Mouse: {snapshot.pose_label}"
-    cv2.rectangle(canvas, (12, 12), (255, 42), (65, 40, 88), -1)
+    cv2.rectangle(canvas, (12, 12), (255, 42), badge_bgr, -1)
     cv2.putText(
         canvas,
         badge_text,
@@ -233,7 +265,7 @@ def _render_mouse_overlay(
         cv2.LINE_AA,
     )
 
-    _draw_bottom_caption(canvas, last_action_text)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
 
@@ -242,22 +274,31 @@ def _render_picture_overlay(
     hand_frame: HandFrame,
     snapshot: PictureSnapshot,
     last_action_text: str,
+    skel_bgr: tuple[int, int, int] = _COLOR_SKELETON,
+    joint_bgr: tuple[int, int, int] = _COLOR_JOINT,
+    badge_bgr: tuple[int, int, int] = (65, 40, 88),
 ) -> np.ndarray:
     h, w = canvas.shape[:2]
 
     # Hide skeleton while counting down so the user can frame & pose clearly
     if not snapshot.counting_down:
-        _draw_hand_skeleton(canvas, hand_frame, is_closed=(snapshot.pose == HandPose.CLOSED))
+        _draw_hand_skeleton(
+            canvas,
+            hand_frame,
+            is_closed=(snapshot.pose == HandPose.CLOSED),
+            skeleton_color=skel_bgr,
+            joint_color=joint_bgr,
+        )
         if snapshot.palm_center is not None:
             cx, cy = int(snapshot.palm_center[0] * w), int(snapshot.palm_center[1] * h)
             cv2.circle(canvas, (cx, cy), 9, _COLOR_PALM, 2, cv2.LINE_AA)
 
-    # Big centered Lavender countdown ring & number
+    # Big centered countdown ring & number
     if snapshot.counting_down:
         cx, cy = w // 2, h // 2
         radius = max(44, min(w, h) // 6)
         overlay = canvas.copy()
-        cv2.circle(overlay, (cx, cy), radius, (75, 42, 118), -1, cv2.LINE_AA)
+        cv2.circle(overlay, (cx, cy), radius, badge_bgr, -1, cv2.LINE_AA)
         cv2.addWeighted(overlay, 0.58, canvas, 0.42, 0, canvas)
 
         # Progress arc
@@ -271,7 +312,7 @@ def _render_picture_overlay(
             0,
             -90,
             end_angle,
-            (235, 195, 255),
+            skel_bgr,
             5,
             cv2.LINE_AA,
         )
@@ -304,7 +345,7 @@ def _render_picture_overlay(
         if snapshot.counting_down
         else f"Picture: {snapshot.pose.value}"
     )
-    cv2.rectangle(canvas, (12, 12), (240, 42), (65, 40, 88), -1)
+    cv2.rectangle(canvas, (12, 12), (240, 42), badge_bgr, -1)
     cv2.putText(
         canvas,
         badge_text,
@@ -316,5 +357,5 @@ def _render_picture_overlay(
         cv2.LINE_AA,
     )
 
-    _draw_bottom_caption(canvas, last_action_text)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)

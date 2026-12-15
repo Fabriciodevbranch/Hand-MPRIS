@@ -11,19 +11,23 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import threading
 import urllib.parse
 import urllib.request
+import webbrowser
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 import sounddevice as sd
 import speech_recognition as sr
 
+from hand_mpris.platform_info import detached_popen_kwargs, is_windows
 from hand_mpris.resolvers import resolve_voice_command
 from hand_mpris.tab_manager import ManagedTabManager, TabActionResult
 from hand_mpris.voice_intents import VoiceIntent, parse_voice_command
@@ -43,6 +47,40 @@ KNOWN_BROWSERS: tuple[tuple[str, str], ...] = (
     ("opera", "Opera"),
     ("microsoft-edge", "Microsoft Edge"),
     ("epiphany", "GNOME Web"),
+)
+
+# Relative paths under Program Files / Program Files (x86) / LOCALAPPDATA on Windows
+KNOWN_WINDOWS_BROWSERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        "chrome.exe",
+        (r"Google\Chrome\Application\chrome.exe",),
+        "Google Chrome",
+    ),
+    (
+        "msedge.exe",
+        (r"Microsoft\Edge\Application\msedge.exe",),
+        "Microsoft Edge",
+    ),
+    (
+        "firefox.exe",
+        (r"Mozilla Firefox\firefox.exe",),
+        "Firefox",
+    ),
+    (
+        "brave.exe",
+        (r"BraveSoftware\Brave-Browser\Application\brave.exe",),
+        "Brave",
+    ),
+    (
+        "vivaldi.exe",
+        (r"Vivaldi\Application\vivaldi.exe",),
+        "Vivaldi",
+    ),
+    (
+        "opera.exe",
+        (r"Programs\Opera\opera.exe", r"Opera\opera.exe"),
+        "Opera",
+    ),
 )
 
 VOICE_LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -84,10 +122,41 @@ class VoiceSearchResult:
 
 def list_browsers(
     which: Callable[[str], str | None] = shutil.which,
+    windows_mode: bool | None = None,
 ) -> list[BrowserOption]:
-    """Return System Default plus all installed browsers discovered on PATH."""
+    """Return System Default plus all installed browsers discovered on Linux or Windows."""
     options = [BrowserOption(command="", label="System Default")]
     seen_labels: set[str] = set()
+    use_win = is_windows() if windows_mode is None else windows_mode
+
+    if use_win:
+        roots = [
+            Path(p)
+            for p in (
+                os.environ.get("PROGRAMFILES", ""),
+                os.environ.get("PROGRAMFILES(X86)", ""),
+                os.environ.get("LOCALAPPDATA", ""),
+            )
+            if p
+        ]
+        for exe, rel_paths, label in KNOWN_WINDOWS_BROWSERS:
+            if label in seen_labels:
+                continue
+            found = which(exe)
+            if not found:
+                for root in roots:
+                    for rel in rel_paths:
+                        cand = root / rel
+                        if cand.exists():
+                            found = str(cand)
+                            break
+                    if found:
+                        break
+            if found:
+                seen_labels.add(label)
+                options.append(BrowserOption(command=found, label=label))
+        return options
+
     for cmd, label in KNOWN_BROWSERS:
         if label in seen_labels:
             continue
@@ -185,13 +254,25 @@ def open_url_in_browser(
     which: Callable[[str], str | None] = shutil.which,
     popen: Callable[..., Any] = subprocess.Popen,
 ) -> tuple[bool, str]:
-    """Open `url` in the configured browser (detached process)."""
+    """Open `url` in the configured browser (detached cross-platform process)."""
     cmd = browser_cmd.strip()
-    resolved = which(cmd) if cmd else None
+    resolved = None
+    if cmd:
+        if Path(cmd).is_file():
+            resolved = cmd
+        else:
+            resolved = which(cmd)
 
     if resolved:
         launch_argv = [resolved, url]
-        used_name = cmd
+        used_name = Path(cmd).name if Path(cmd).is_file() else cmd
+    elif is_windows():
+        try:
+            webbrowser.open(url, new=2)
+            return True, "System Default"
+        except Exception as exc:
+            logger.warning("Failed to open default Windows browser: %s", exc)
+            return False, "System Default"
     else:
         xdg = which("xdg-open")
         if not xdg:
@@ -204,7 +285,7 @@ def open_url_in_browser(
             launch_argv,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            **detached_popen_kwargs(),
         )
         return True, used_name
     except Exception as exc:
