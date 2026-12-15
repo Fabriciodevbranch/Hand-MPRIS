@@ -8,7 +8,16 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 
+from hand_mpris.platform_info import is_windows
+
+VALID_UI_THEMES: tuple[str, ...] = ("lavender", "pink", "blue", "dark")
+
+
 def default_config_path() -> Path:
+    if is_windows():
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "hand-mpris" / "config.json"
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
     return base / "hand-mpris" / "config.json"
@@ -21,6 +30,10 @@ def default_model_path() -> Path:
     candidate = project_root / "assets" / "hand_landmarker.task"
     if candidate.exists():
         return candidate
+    if is_windows():
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        base = Path(local_appdata) if local_appdata else Path.home() / "AppData" / "Local"
+        return base / "hand-mpris" / "hand_landmarker.task"
     xdg_data = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
     return base / "hand-mpris" / "hand_landmarker.task"
@@ -29,6 +42,9 @@ def default_model_path() -> Path:
 @dataclass
 class AppConfig:
     """User-configurable settings for camera, MPRIS, Voice Assistant, and v0.3.0 experimental modes."""
+
+    # Appearance
+    ui_theme: str = "lavender"  # "lavender" (default), "pink", "blue", or "dark"
 
     # Service & camera
     service_enabled: bool = False
@@ -87,6 +103,8 @@ class AppConfig:
 
     def clamp(self) -> "AppConfig":
         """Ensure all numeric values stay within safe operational bounds."""
+        if self.ui_theme not in VALID_UI_THEMES:
+            self.ui_theme = "lavender"
         if self.app_mode not in ("mpris", "mouse", "picture"):
             self.app_mode = "mpris"
         self.swipe_sensitivity = max(0.1, min(1.0, float(self.swipe_sensitivity)))

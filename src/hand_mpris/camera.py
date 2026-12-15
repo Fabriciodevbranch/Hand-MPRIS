@@ -1,19 +1,26 @@
-"""V4L2 multi-camera discovery and OpenCV video capture wrapper."""
+"""Cross-platform multi-camera discovery (Linux V4L2 & Windows DirectShow/MSMF) and capture."""
 
 from __future__ import annotations
 
-import fcntl
 import glob
 import logging
 import os
 import re
 import struct
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
 import cv2
 import numpy as np
+
+from hand_mpris.platform_info import detached_popen_kwargs, is_windows
 
 logger = logging.getLogger(__name__)
 
@@ -38,12 +45,18 @@ class CameraDevice:
 
 
 def _parse_video_index(path: str) -> int:
-    match = re.search(r"video(\d+)$", path)
-    return int(match.group(1)) if match else 0
+    match = re.search(r"(?:video|camera:)(\d+)$", path)
+    if match:
+        return int(match.group(1))
+    if path.isdigit():
+        return int(path)
+    return 0
 
 
 def _query_v4l2_device(path: str) -> tuple[bool, str]:
     """Return (is_video_capture, card_name) using V4L2 VIDIOC_QUERYCAP ioctl."""
+    if fcntl is None:
+        return False, ""
     fd = -1
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -79,8 +92,47 @@ def _clean_camera_name(raw_name: str, fallback: str) -> str:
     return name
 
 
+def _query_windows_camera_names() -> list[str]:
+    """Fetch friendly webcam names on Windows via PowerShell PnP query (best-effort)."""
+    try:
+        out = subprocess.check_output(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-PnpDevice -Class Camera,Image -Status OK | Select-Object -ExpandProperty FriendlyName",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3.0,
+            **detached_popen_kwargs("win32"),
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
+    except Exception:
+        return []
+
+
+def _list_windows_cameras(max_probe: int = 6) -> list[CameraDevice]:
+    """Discover usable webcams on Windows via OpenCV DirectShow / Media Foundation."""
+    friendly = _query_windows_camera_names()
+    devices: list[CameraDevice] = []
+    backend = getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY)
+    for idx in range(max_probe):
+        cap = cv2.VideoCapture(idx, backend)
+        if not cap.isOpened():
+            cap.release()
+            continue
+        cap.release()
+        name = friendly[idx] if idx < len(friendly) else f"Camera {idx}"
+        devices.append(CameraDevice(path=f"camera:{idx}", index=idx, name=name))
+    return devices
+
+
 def list_cameras() -> list[CameraDevice]:
-    """Discover all usable V4L2 video capture devices (excluding metadata nodes)."""
+    """Discover all usable video capture devices across Linux (V4L2) and Windows."""
+    if is_windows():
+        return _list_windows_cameras()
+
     paths = sorted(glob.glob("/dev/video*"), key=_parse_video_index)
     devices: list[CameraDevice] = []
     for path in paths:
@@ -101,7 +153,7 @@ def list_cameras() -> list[CameraDevice]:
 
 
 class CameraCapture:
-    """Thin OpenCV capture wrapper supporting device paths and clean release."""
+    """Thin OpenCV capture wrapper supporting Linux V4L2 and Windows DirectShow/MSMF."""
 
     def __init__(
         self,
@@ -127,14 +179,25 @@ class CameraCapture:
         if not target:
             cameras = list_cameras()
             if not cameras:
-                raise RuntimeError("No video capture cameras found under /dev/video*")
+                raise RuntimeError("No usable video capture cameras found")
             target = cameras[0].path
 
-        cap: Any = cv2.VideoCapture(target, cv2.CAP_V4L2)
-        if not cap.isOpened():
-            # Fallback to integer index if path open failed
+        if is_windows():
             idx = _parse_video_index(target)
-            cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+            dshow = getattr(cv2, "CAP_DSHOW", cv2.CAP_ANY)
+            msmf = getattr(cv2, "CAP_MSMF", cv2.CAP_ANY)
+            cap: Any = cv2.VideoCapture(idx, dshow)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(idx, msmf)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(idx)
+        else:
+            cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                idx = _parse_video_index(target)
+                cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
 
         if not cap.isOpened():
             cap.release()

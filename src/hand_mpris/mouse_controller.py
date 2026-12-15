@@ -1,8 +1,13 @@
 """OS-level virtual mouse input backend for experimental Mouse Control Mode.
 
-Primary backend: Linux kernel virtual input via ``evdev.UInput`` (works natively
-on Wayland GNOME/KDE/Sway and X11 without desktop permission popups).
-Fallback backend: ``xdotool`` on X11 sessions when ``/dev/uinput`` is not writable.
+Linux:
+  - Primary backend: Linux kernel virtual input via ``evdev.UInput`` (native on
+    Wayland GNOME/KDE/Sway and X11 without desktop permission popups).
+  - Fallback backend: ``xdotool`` on X11 sessions when ``/dev/uinput`` is not writable.
+
+Windows:
+  - Native Win32 ``user32.SendInput`` via ``ctypes`` (zero extra packages,
+    supports both Relative and Absolute multi-monitor coordinates).
 """
 
 from __future__ import annotations
@@ -14,14 +19,58 @@ import subprocess
 import threading
 
 from hand_mpris.mouse_gestures import MouseEvent, MouseEventType
+from hand_mpris.platform_info import is_windows
 
 logger = logging.getLogger(__name__)
 
 _ABS_MAX = 65535
 
+# Win32 SendInput constants
+_INPUT_MOUSE = 0
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_RIGHTDOWN = 0x0008
+_MOUSEEVENTF_RIGHTUP = 0x0010
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+
+
+def _win32_send_mouse_input(dx: int, dy: int, flags: int) -> bool:
+    """Emit a single Win32 MOUSEINPUT event via user32.SendInput."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUT(ctypes.Structure):
+            _fields_ = [
+                ("type", wintypes.DWORD),
+                ("mi", _MOUSEINPUT),
+            ]
+
+        inp = _INPUT(type=_INPUT_MOUSE, mi=_MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0))
+        sent = ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+        return bool(sent == 1)
+    except Exception as exc:
+        logger.debug("Win32 SendInput failed: %s", exc)
+        return False
+
 
 def probe_mouse_backend() -> tuple[bool, str]:
     """Check whether a usable virtual mouse backend is available without opening a device."""
+    if is_windows():
+        return True, "Win32 SendInput Ready"
+
     try:
         import evdev  # noqa: F401
 
@@ -40,12 +89,13 @@ def probe_mouse_backend() -> tuple[bool, str]:
 
 
 class MouseInputController:
-    """Dispatches MouseEvent instances to the OS pointer via uinput or xdotool."""
+    """Dispatches MouseEvent instances to the OS pointer via uinput, xdotool, or Win32."""
 
-    def __init__(self) -> None:
+    def __init__(self, win32_sender=_win32_send_mouse_input) -> None:
         self._lock = threading.Lock()
         self._uinput = None
-        self._backend: str = ""  # "uinput" | "xdotool" | ""
+        self._win32_sender = win32_sender
+        self._backend: str = ""  # "uinput" | "xdotool" | "win32" | ""
         self._tracking_mode: str = "relative"
         self._rem_dx: float = 0.0
         self._rem_dy: float = 0.0
@@ -64,6 +114,9 @@ class MouseInputController:
             if self._backend == "uinput":
                 mode_str = "Absolute" if self._tracking_mode == "absolute" else "Relative"
                 return f"uinput ({mode_str})"
+            if self._backend == "win32":
+                mode_str = "Absolute" if self._tracking_mode == "absolute" else "Relative"
+                return f"Win32 SendInput ({mode_str})"
             if self._backend == "xdotool":
                 return "xdotool (X11)"
             return self._last_error or "Unavailable"
@@ -74,7 +127,7 @@ class MouseInputController:
         with self._lock:
             if self._backend == "uinput" and self._tracking_mode == mode and self._uinput is not None:
                 return True
-            if self._backend == "xdotool" and self._tracking_mode == mode:
+            if self._backend in ("xdotool", "win32") and self._tracking_mode == mode:
                 return True
 
         self.close()
@@ -84,6 +137,12 @@ class MouseInputController:
             self._rem_dx = 0.0
             self._rem_dy = 0.0
             self._last_error = ""
+
+            # 0. Windows native Win32 SendInput
+            if is_windows():
+                self._backend = "win32"
+                logger.info("Opened virtual mouse via Win32 SendInput (%s mode)", mode)
+                return True
 
             # 1. Try evdev.UInput (native Wayland + X11)
             try:
@@ -158,6 +217,8 @@ class MouseInputController:
                 return False, self._last_error or "Virtual mouse unavailable"
             if self._backend == "uinput":
                 return self._dispatch_uinput_locked(event)
+            if self._backend == "win32":
+                return self._dispatch_win32_locked(event)
             if self._backend == "xdotool":
                 return self._dispatch_xdotool_locked(event)
             return False, "No mouse backend"
@@ -174,11 +235,56 @@ class MouseInputController:
                 self._uinput.syn()
             except Exception:
                 pass
+        elif self._backend == "win32":
+            self._win32_sender(0, 0, _MOUSEEVENTF_LEFTUP)
         elif self._backend == "xdotool":
             try:
                 subprocess.run(["xdotool", "mouseup", "1"], check=False, timeout=1.0)
             except Exception:
                 pass
+
+    def _dispatch_win32_locked(self, event: MouseEvent) -> tuple[bool, str]:
+        et = event.event_type
+        if et == MouseEventType.MOVE_REL:
+            self._rem_dx += event.dx
+            self._rem_dy += event.dy
+            ix = int(round(self._rem_dx))
+            iy = int(round(self._rem_dy))
+            if ix != 0 or iy != 0:
+                self._rem_dx -= ix
+                self._rem_dy -= iy
+                self._win32_sender(ix, iy, _MOUSEEVENTF_MOVE)
+            return False, ""
+
+        if et == MouseEventType.MOVE_ABS:
+            ax = max(0, min(_ABS_MAX, int(round(event.abs_x * _ABS_MAX))))
+            ay = max(0, min(_ABS_MAX, int(round(event.abs_y * _ABS_MAX))))
+            self._win32_sender(
+                ax, ay, _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
+            )
+            return False, ""
+
+        if et == MouseEventType.LEFT_DOWN:
+            self._left_is_down = True
+            self._win32_sender(0, 0, _MOUSEEVENTF_LEFTDOWN)
+            return True, "Left Click / Hold"
+
+        if et == MouseEventType.LEFT_UP:
+            self._left_is_down = False
+            self._win32_sender(0, 0, _MOUSEEVENTF_LEFTUP)
+            return True, "Left Release"
+
+        if et == MouseEventType.LEFT_CLICK:
+            self._win32_sender(0, 0, _MOUSEEVENTF_LEFTDOWN)
+            self._win32_sender(0, 0, _MOUSEEVENTF_LEFTUP)
+            return True, "Left Click"
+
+        if et == MouseEventType.RIGHT_CLICK:
+            self._win32_sender(0, 0, _MOUSEEVENTF_RIGHTDOWN)
+            self._win32_sender(0, 0, _MOUSEEVENTF_RIGHTUP)
+            return True, "Right Click"
+
+        return False, ""
 
     def _dispatch_uinput_locked(self, event: MouseEvent) -> tuple[bool, str]:
         from evdev import ecodes as e

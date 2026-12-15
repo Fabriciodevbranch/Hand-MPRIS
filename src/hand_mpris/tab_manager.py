@@ -25,10 +25,13 @@ import subprocess
 import tempfile
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+
+from hand_mpris.platform_info import detached_popen_kwargs, is_windows
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +47,16 @@ _CHROMIUM_BINARIES = {
     "vivaldi",
     "opera",
     "microsoft-edge",
+    "chrome",
+    "chrome.exe",
+    "msedge",
+    "msedge.exe",
+    "brave",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
 }
-_FIREFOX_BINARIES = {"firefox", "zen-browser"}
+_FIREFOX_BINARIES = {"firefox", "firefox.exe", "zen-browser", "zen.exe"}
 
 
 @dataclass(frozen=True)
@@ -383,26 +394,50 @@ class ManagedTabManager:
 
         # Tier 2: Managed isolated browser window so 2-finger close targets ONLY app windows
         cmd = browser_cmd.strip()
-        resolved = self._which(cmd) if cmd else None
+        resolved = None
+        if cmd:
+            resolved = cmd if Path(cmd).is_file() else self._which(cmd)
 
-        # If "System Default" was selected, try detecting Chrome or Firefox for managed control
+        # If "System Default" was selected, try detecting Chrome/Edge/Firefox for managed control
         if not resolved and not cmd:
-            for candidate in ("google-chrome", "chromium", "firefox", "brave-browser"):
+            candidates = (
+                ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe")
+                if is_windows()
+                else ("google-chrome", "chromium", "firefox", "brave-browser")
+            )
+            for candidate in candidates:
                 found = self._which(candidate)
                 if found:
                     cmd = candidate
                     resolved = found
                     break
 
-        if resolved and cmd in _CHROMIUM_BINARIES:
-            return self._launch_managed_chromium(resolved, cmd, url)
-        if resolved and cmd in _FIREFOX_BINARIES:
-            return self._launch_managed_firefox(resolved, cmd, url)
+        bin_name = Path(resolved).name.lower() if resolved else cmd.lower()
+        if resolved and bin_name in _CHROMIUM_BINARIES:
+            return self._launch_managed_chromium(resolved, Path(cmd).name or bin_name, url)
+        if resolved and bin_name in _FIREFOX_BINARIES:
+            return self._launch_managed_firefox(resolved, Path(cmd).name or bin_name, url)
 
-        # Tier 3: Generic fallback (xdg-open / other browser)
+        # Tier 3: Generic fallback (OS default browser / xdg-open)
         if resolved:
             launch_argv = [resolved, url]
-            used_name = cmd
+            used_name = Path(cmd).name or cmd
+        elif is_windows():
+            try:
+                webbrowser.open(url, new=2)
+                return TabActionResult(
+                    ok=True,
+                    status="opened",
+                    mode="external",
+                    detail="System Default",
+                )
+            except Exception as exc:
+                return TabActionResult(
+                    ok=False,
+                    status="error",
+                    mode="external",
+                    detail=f"Failed to open browser: {exc}",
+                )
         else:
             xdg = self._which("xdg-open")
             if not xdg:
@@ -420,7 +455,7 @@ class ManagedTabManager:
                 launch_argv,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **detached_popen_kwargs(),
             )
             return TabActionResult(
                 ok=True,
@@ -453,7 +488,7 @@ class ManagedTabManager:
                 argv,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **detached_popen_kwargs(),
             )
             self._record_managed_proc(proc, profile_dir)
             return TabActionResult(
@@ -487,7 +522,7 @@ class ManagedTabManager:
                 argv,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **detached_popen_kwargs(),
             )
             self._record_managed_proc(proc, profile_dir)
             return TabActionResult(
