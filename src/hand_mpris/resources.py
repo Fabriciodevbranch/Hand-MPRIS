@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from hand_mpris import __version__
 from hand_mpris.config import default_model_path
 from hand_mpris.platform_info import is_windows
 
@@ -79,7 +80,7 @@ def ensure_hand_landmarker_model(
     try:
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "HandMPRIS/1.0.0"},
+            headers={"User-Agent": f"HandMPRIS/{__version__}"},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp, tmp_path.open("wb") as out:
             while True:

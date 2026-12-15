@@ -1,4 +1,4 @@
-"""Main cross-platform PySide6 (Qt 6) control window for Hand MPRIS v1.0.0."""
+"""Main cross-platform PySide6 (Qt 6) control window for Hand MPRIS."""
 
 from __future__ import annotations
 

@@ -10,7 +10,7 @@
 Control your media players on **Linux** and **Windows** (Chrome/Chromium, Edge, Spotify, YouTube Music, Firefox, VLC, MPV, etc.) using real-time webcam hand gestures, wrapped in a unified **PySide6 (Qt 6)** desktop application with **4 switchable themes** (**Lavender** default, **Soft Pink & White**, **Cozy Blue**, and **Twilight Dark**), a multilingual **Voice Assistant**, **Spotify Web Connect** fallback, and opt-in **Experimental Modes** (**Mouse Control Mode**, **Picture Capture Mode**, and **Circular Index-Finger Volume**).
 
 <p align="center">
-  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.0.0 — Lavender, Soft Pink &amp; White, Cozy Blue (Mouse Mode), and Twilight Dark (Picture Mode)" width="100%" />
+  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.0.1 — Lavender, Soft Pink &amp; White, Cozy Blue (Mouse Mode), and Twilight Dark (Picture Mode)" width="100%" />
 </p>
 
 ---
@@ -162,7 +162,7 @@ flowchart LR
     Intent -.->|"Solo Voice Media"| Media
     FSM -->|"1-Finger Voice / 2-Finger FILO Close"| Voice
     Media -.->|"Spotify Web Connect"| Tab
-    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.0.0)\nFILO Tabs & open.spotify.com"]
+    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.0.1)\nFILO Tabs & open.spotify.com"]
 ```
 
 ### Project Structure
@@ -173,7 +173,7 @@ controling/
 ├── pyproject.toml                   # Cross-platform dependencies (PySide6-Essentials + OS markers)
 ├── README.md
 ├── docs/
-│   └── architecture.drawio          # Editable draw.io system architecture diagram (v1.0.0)
+│   └── architecture.drawio          # Editable draw.io system architecture diagram (v1.0.1)
 ├── assets/
 │   ├── icon.png                     # 512x512 transparent Lavender app icon
 │   ├── icons/hicolor/*/apps/        # Linux hicolor app icons
@@ -184,7 +184,7 @@ controling/
 │   └── background.js                # FILO tab stack, X-Instance-ID, and open.spotify.com scripting
 ├── src/
 │   └── hand_mpris/
-│       ├── __init__.py              # Package version (__version__ = "1.0.0")
+│       ├── __init__.py              # Package version (__version__ = "1.0.1")
 │       ├── main.py                  # CLI & GUI entry point (--headless, --mode, --camera, --player)
 │       ├── platform_info.py         # OS detection (Linux distro/session, Windows 10/11) & OS helpers
 │       ├── config.py                # Typed AppConfig (ui_theme, app_mode, sensitivity) & JSON store
@@ -307,7 +307,7 @@ Works on **Chrome, Chromium, Edge, Brave, and Firefox** on both **Linux and Wind
 
 ## Architecture Diagram
 
-An editable draw.io diagram of the v1.0.0 cross-platform architecture is available in [`docs/architecture.drawio`](docs/architecture.drawio).
+An editable draw.io diagram of the v1.0.1 cross-platform architecture is available in [`docs/architecture.drawio`](docs/architecture.drawio).
 
 ---
 

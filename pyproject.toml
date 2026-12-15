@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hand-mpris"
-version = "1.0.0"
+version = "1.0.1"
 description = "Cross-platform Linux & Windows hand-gesture media, voice, mouse & photo controller with a cozy PySide6 UI."
 readme = "README.md"
 license = { file = "LICENSE" }

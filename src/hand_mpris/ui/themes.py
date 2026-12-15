@@ -1,4 +1,4 @@
-"""Theme definitions and Qt QSS generator for Hand MPRIS v1.0.0.
+"""Theme definitions and Qt QSS generator for Hand MPRIS.
 
 Provides 4 cohesive switchable themes:
   - lavender : Cozy Lavender (Default)

@@ -2,6 +2,14 @@
 
 All notable changes to **Hand MPRIS** are documented in this file.
 
+## [1.0.1] - 2026-12-15
+### Added
+- **Auto-Downloading MediaPipe Model**: Automatically fetches `hand_landmarker.task` on first run if missing (no manual download step required).
+- **Wheel-Safe Packaging**: Bundled `icon.png` inside `hand_mpris/data/` with full PyPI metadata and classifiers in `pyproject.toml`.
+- **Open-Source Community Infrastructure**: Cross-platform GitHub Actions CI (`ubuntu-latest` & `windows-latest`), Issue/PR templates, `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, and README theme showcase & Privacy section.
+### Removed
+- Removed obsolete legacy GTK4 `assets/lavender.css`.
+
 ## [1.0.0] - 2026-12-15
 ### Added
 - **Cross-Platform Linux & Windows Support** *(macOS marked as a planned future feature)*:
@@ -12,8 +20,6 @@ All notable changes to **Hand MPRIS** are documented in this file.
   - Consistent cozy card-based UI on both Linux and Windows (no Linux system GTK4 bindings required).
   - **4 Live-Switchable Themes**: **Lavender (Default)**, **Soft Pink & White**, **Cozy Blue**, and **Twilight Dark**, with theme-harmonized camera preview overlays.
   - **OS-Aware About Dialog**: Automatically detects and displays the host OS (e.g., `Linux · Ubuntu ... (Wayland)` or `Windows · Windows 11`), copyable Debug Info, separate **Credits** tab, and **Third-Party Software** tab.
-- **Auto-Downloading MediaPipe Model**: Automatically fetches `hand_landmarker.task` on first launch if missing, plus wheel-safe bundled icon packaging.
-- **Open-Source Community Infrastructure**: Cross-platform GitHub Actions CI (`ubuntu-latest` & `windows-latest`), Issue/PR templates, `CONTRIBUTING.md`, `CHANGELOG.md`, and `SECURITY.md`.
 
 ## [0.3.0] - 2026-12-12
 ### Changed
