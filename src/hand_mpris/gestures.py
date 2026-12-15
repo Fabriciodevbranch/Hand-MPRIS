@@ -599,9 +599,11 @@ class GestureRecognizer:
     ) -> list[GestureEvent]:
         """Track circular motion of the pointing index fingertip.
 
-        In normalized image coordinates (+x right, +y down):
-          - Clockwise sweep      -> positive signed angle -> VOLUME_UP
-          - Counterclockwise     -> negative signed angle -> VOLUME_DOWN
+        Inverted angular mapping so physical clockwise = VOLUME_UP and
+        counterclockwise = VOLUME_DOWN match the user's natural hand direction
+        alongside horizontal track slides:
+          - Negative image-space signed angle -> VOLUME_UP
+          - Positive image-space signed angle -> VOLUME_DOWN
         """
         self._circle_points.append((now, tx, ty))
         while self._circle_points and (now - self._circle_points[0][0]) > self._CIRCLE_WINDOW_SEC:
@@ -656,16 +658,16 @@ class GestureRecognizer:
 
         step_rad = self._config.circular_volume_step_rad
         events: list[GestureEvent] = []
-        if self._circle_angle_accum >= step_rad:
-            steps = min(2, int(self._circle_angle_accum / step_rad))
-            self._circle_angle_accum -= steps * step_rad
+        if self._circle_angle_accum <= -step_rad:
+            steps = min(2, int(abs(self._circle_angle_accum) / step_rad))
+            self._circle_angle_accum += steps * step_rad
             events = [
                 GestureEvent(gesture=GestureType.VOLUME_UP, timestamp=now, magnitude=step_rad)
                 for _ in range(steps)
             ]
-        elif self._circle_angle_accum <= -step_rad:
-            steps = min(2, int(abs(self._circle_angle_accum) / step_rad))
-            self._circle_angle_accum += steps * step_rad
+        elif self._circle_angle_accum >= step_rad:
+            steps = min(2, int(self._circle_angle_accum / step_rad))
+            self._circle_angle_accum -= steps * step_rad
             events = [
                 GestureEvent(gesture=GestureType.VOLUME_DOWN, timestamp=now, magnitude=step_rad)
                 for _ in range(steps)

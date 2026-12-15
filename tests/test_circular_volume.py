@@ -96,29 +96,10 @@ def test_circular_volume_clockwise_and_counterclockwise() -> None:
     )
     rec = GestureRecognizer(cfg)
 
-    # Trace a clockwise circle in image coords (+x right, +y down):
-    # angle increases from 0 -> 2*pi -> (cos(a), sin(a)) moves Right -> Down -> Left -> Up (CW!)
+    # Negative image-space angular sweep -> VOLUME_UP (physical CW)
     radius = 0.06
     t = 0.0
-    cw_events: list[GestureType] = []
-    for step in range(36):
-        angle = (step / 18.0) * 2.0 * math.pi
-        ox = radius * math.cos(angle)
-        oy = radius * math.sin(angle)
-        snap = rec.update(
-            HandFrame(timestamp=t, landmarks=_make_hand(mode="index_point", tip_offset=(ox, oy)))
-        )
-        cw_events.extend(ev.gesture for ev in snap.events)
-        t += 0.03
-
-    assert GestureType.VOLUME_UP in cw_events
-    assert GestureType.VOLUME_DOWN not in cw_events
-    assert GestureType.VOICE_START not in cw_events
-
-    # Now trace a counterclockwise circle (angle decreases)
-    rec.reset()
-    t = 5.0
-    ccw_events: list[GestureType] = []
+    up_events: list[GestureType] = []
     for step in range(36):
         angle = -(step / 18.0) * 2.0 * math.pi
         ox = radius * math.cos(angle)
@@ -126,12 +107,30 @@ def test_circular_volume_clockwise_and_counterclockwise() -> None:
         snap = rec.update(
             HandFrame(timestamp=t, landmarks=_make_hand(mode="index_point", tip_offset=(ox, oy)))
         )
-        ccw_events.extend(ev.gesture for ev in snap.events)
+        up_events.extend(ev.gesture for ev in snap.events)
         t += 0.03
 
-    assert GestureType.VOLUME_DOWN in ccw_events
-    assert GestureType.VOLUME_UP not in ccw_events
-    assert GestureType.VOICE_START not in ccw_events
+    assert GestureType.VOLUME_UP in up_events
+    assert GestureType.VOLUME_DOWN not in up_events
+    assert GestureType.VOICE_START not in up_events
+
+    # Positive image-space angular sweep -> VOLUME_DOWN (physical CCW)
+    rec.reset()
+    t = 5.0
+    down_events: list[GestureType] = []
+    for step in range(36):
+        angle = (step / 18.0) * 2.0 * math.pi
+        ox = radius * math.cos(angle)
+        oy = radius * math.sin(angle)
+        snap = rec.update(
+            HandFrame(timestamp=t, landmarks=_make_hand(mode="index_point", tip_offset=(ox, oy)))
+        )
+        down_events.extend(ev.gesture for ev in snap.events)
+        t += 0.03
+
+    assert GestureType.VOLUME_DOWN in down_events
+    assert GestureType.VOLUME_UP not in down_events
+    assert GestureType.VOICE_START not in down_events
 
 
 def test_circular_volume_replaces_vertical_open_hand_volume() -> None:
