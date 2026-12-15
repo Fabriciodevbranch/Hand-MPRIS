@@ -11,16 +11,13 @@ from PySide6.QtWidgets import QApplication
 
 from hand_mpris import __version__
 from hand_mpris.config import AppConfig
+from hand_mpris.resources import get_app_icon_path
 from hand_mpris.ui.themes import build_stylesheet
 from hand_mpris.ui.window import HandMprisWindow
 
 logger = logging.getLogger(__name__)
 
 APP_ID = "io.github.handmpris.Controller"
-
-
-def _icon_png_path() -> Path:
-    return Path(__file__).resolve().parents[3] / "assets" / "icon.png"
 
 
 def run_gui(
@@ -39,8 +36,8 @@ def run_gui(
     if hasattr(app, "setDesktopFileName"):
         app.setDesktopFileName(APP_ID)
 
-    icon_path = _icon_png_path()
-    if icon_path.exists():
+    icon_path = get_app_icon_path()
+    if icon_path is not None:
         app.setWindowIcon(QIcon(str(icon_path)))
 
     config = AppConfig.load(config_path)

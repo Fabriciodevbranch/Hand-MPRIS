@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from hand_mpris import __version__
 from hand_mpris.platform_info import SystemInfo
+from hand_mpris.resources import get_app_icon_path
 
 _THIRD_PARTY_LIBS: tuple[tuple[str, str, str], ...] = (
     ("MediaPipe (HandLandmarker)", "Google LLC", "Apache-2.0 License"),
@@ -34,10 +35,6 @@ _THIRD_PARTY_LIBS: tuple[tuple[str, str, str], ...] = (
     ("SpeechRecognition & sounddevice", "Anthony Zhang / Matthias Geier", "BSD-3-Clause License"),
     ("ytmusicapi", "sigma67 & Contributors", "MIT License"),
 )
-
-
-def _icon_png_path() -> Path:
-    return Path(__file__).resolve().parents[3] / "assets" / "icon.png"
 
 
 class AboutDialog(QDialog):
@@ -68,8 +65,8 @@ class AboutDialog(QDialog):
 
         icon_lbl = QLabel()
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_path = _icon_png_path()
-        if icon_path.exists():
+        icon_path = get_app_icon_path()
+        if icon_path is not None:
             pix = QPixmap(str(icon_path)).scaled(
                 76,
                 76,

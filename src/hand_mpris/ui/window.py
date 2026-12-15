@@ -44,6 +44,7 @@ from hand_mpris.platform_info import (
     open_path_in_file_manager,
 )
 from hand_mpris.resolvers import DEFAULT_MUSIC_PLATFORMS, SEARCH_ENGINES
+from hand_mpris.resources import get_app_icon_path, get_extension_dir
 from hand_mpris.service import AnySnapshot, GestureService, ServiceStatus
 from hand_mpris.tracker import HandFrame
 from hand_mpris.ui.about_dialog import AboutDialog
@@ -92,8 +93,8 @@ class HandMprisWindow(QMainWindow):
         self.resize(580, 820)
         self.setMinimumSize(480, 580)
 
-        icon_path = Path(__file__).resolve().parents[3] / "assets" / "icon.png"
-        if icon_path.exists():
+        icon_path = get_app_icon_path()
+        if icon_path is not None:
             self.setWindowIcon(QIcon(str(icon_path)))
 
         self._config = config.clamp()
@@ -1215,8 +1216,11 @@ class HandMprisWindow(QMainWindow):
         open_path_in_file_manager(folder)
 
     def _on_open_extension_folder(self) -> None:
-        ext_dir = Path(__file__).resolve().parents[3] / "browser_extension"
-        open_path_in_file_manager(ext_dir)
+        ext_dir = get_extension_dir()
+        if ext_dir is not None:
+            open_path_in_file_manager(ext_dir)
+        else:
+            logger.warning("browser_extension/ folder not found alongside package")
 
     def _update_voice_subtitles(self) -> None:
         if self._service.is_extension_connected:
