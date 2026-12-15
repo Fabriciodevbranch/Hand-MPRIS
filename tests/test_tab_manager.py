@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 
-from hand_mpris.tab_manager import BrowserTabBridge, ManagedTabManager
+import pytest
+
+from hand_mpris.tab_manager import BrowserTabBridge, ManagedTabManager, is_safe_http_url
 
 
 class _FakeProc:
@@ -374,4 +378,60 @@ def test_identical_tab_ids_in_different_instances_are_tracked_separately() -> No
     assert mgr.close_last_tab().ok
     assert mgr.close_last_tab().ok
     assert closed == [("firefox", 10), ("chrome", 10)]
+
+
+def test_bridge_security_blocks_web_origins_dns_rebinding_and_oversized_ack() -> None:
+    bridge = BrowserTabBridge(host="127.0.0.1", port=0)
+    assert bridge.start() is True
+    base = f"http://127.0.0.1:{bridge.port}"
+    try:
+        # 1. Arbitrary web page Origin must be rejected with 403
+        req_web = urllib.request.Request(f"{base}/health", headers={"Origin": "https://evil.example"})
+        with pytest.raises(urllib.error.HTTPError) as exc_web:
+            urllib.request.urlopen(req_web, timeout=2)
+        assert exc_web.value.code == 403
+
+        # 2. DNS rebinding forged Host header must be rejected with 403
+        conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        conn.putrequest("GET", "/health", skip_host=True)
+        conn.putheader("Host", f"evil.example:{bridge.port}")
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 403
+        conn.close()
+
+        # 3. Valid browser extension Origin succeeds and echoes exact Origin (never "*")
+        ext_origin = "chrome-extension://abcdefghijklmnop"
+        req_ext = urllib.request.Request(f"{base}/health", headers={"Origin": ext_origin})
+        with urllib.request.urlopen(req_ext, timeout=2) as ok_resp:
+            assert ok_resp.status == 200
+            assert ok_resp.headers.get("Access-Control-Allow-Origin") == ext_origin
+            assert ok_resp.headers.get("Cache-Control") == "no-store"
+
+        # 4. Oversized /ack POST (>64 KB) must be rejected with 413 Payload Too Large
+        big_body = b"{" + b" " * 70_000 + b"}"
+        req_big = urllib.request.Request(
+            f"{base}/ack",
+            data=big_body,
+            headers={"Content-Type": "application/json", "X-Instance-ID": "chrome"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_big:
+            urllib.request.urlopen(req_big, timeout=2)
+        assert exc_big.value.code == 413
+    finally:
+        bridge.stop()
+
+
+def test_open_url_rejects_unsafe_url_schemes() -> None:
+    mgr = ManagedTabManager(bridge=BrowserTabBridge(port=0))
+    assert is_safe_http_url("https://music.youtube.com") is True
+    assert is_safe_http_url("http://example.com") is True
+    for bad in ("javascript:alert(1)", "file:///etc/passwd", "chrome://settings", "data:text/html,hi", ""):
+        assert is_safe_http_url(bad) is False
+        res = mgr.open_url(bad)
+        assert res.ok is False
+        assert res.status == "error"
+    assert mgr.stack_size == 0
+
 

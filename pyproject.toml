@@ -74,8 +74,11 @@ Changelog = "https://github.com/Fabriciodevbranch/Hand-MPRIS/blob/master/CHANGEL
 where = ["src"]
 
 [tool.setuptools.package-data]
-hand_mpris = ["data/*"]
+hand_mpris = ["data/*", "data/browser_extension/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "io: tests that rely on OS input/output backends (audio, mouse, D-Bus) excluded from headless CI containers",
+]

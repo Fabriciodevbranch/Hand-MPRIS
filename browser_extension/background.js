@@ -209,8 +209,13 @@ async function handleCommand(cmd) {
   }
 
   if (cmd.action === "open" && typeof cmd.url === "string") {
+    const cleanUrl = cmd.url.trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      await sendAck({ id: cmd.id, ok: false, status: "error", error: "blocked_url_scheme" });
+      return;
+    }
     try {
-      const tab = await api.tabs.create({ url: cmd.url, active: true });
+      const tab = await api.tabs.create({ url: cleanUrl, active: true });
       if (tab && typeof tab.id === "number") {
         const stack = await getTabStack();
         const deduped = stack.filter((id) => id !== tab.id);

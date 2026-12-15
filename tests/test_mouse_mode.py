@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from hand_mpris.config import AppConfig
 from hand_mpris.mouse_controller import MouseInputController
 from hand_mpris.mouse_gestures import (
@@ -116,6 +118,7 @@ def test_mouse_absolute_mapping_and_dropout_release() -> None:
     assert any(e.event_type == MouseEventType.LEFT_UP for e in s_drop.events)
 
 
+@pytest.mark.io
 def test_mouse_controller_subpixel_and_safe_close() -> None:
     class _FakeUInput:
         def __init__(self) -> None:

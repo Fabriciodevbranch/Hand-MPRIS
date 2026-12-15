@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Hand MPRIS Tab Bridge",
+  "version": "1.0.1",
+  "description": "Lets Hand MPRIS open voice-command tabs, close them in FILO order with 2 fingers, and control Spotify Web (including Spotify Connect sessions) when MPRIS is absent.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:38471/*",
+    "https://open.spotify.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "hand-mpris-tab-bridge@local",
+      "strict_min_version": "121.0"
+    }
+  }
+}

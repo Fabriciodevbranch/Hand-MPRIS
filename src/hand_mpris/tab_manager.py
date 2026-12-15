@@ -37,6 +37,45 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 38471
+_MAX_ACK_BODY_BYTES = 65_536
+_ALLOWED_EXTENSION_ORIGIN_PREFIXES: tuple[str, ...] = (
+    "chrome-extension://",
+    "moz-extension://",
+    "safari-web-extension://",
+    "extension://",
+)
+
+
+def is_safe_http_url(url: str) -> bool:
+    """Allow only explicit http:// or https:// URLs (blocks file:, javascript:, chrome:, data:)."""
+    clean = (url or "").strip()
+    low = clean.lower()
+    return (low.startswith("https://") or low.startswith("http://")) and len(clean) > 8
+
+
+def _is_allowed_bridge_host(host_header: str, bound_port: int) -> bool:
+    """Block DNS rebinding by allowing only explicit loopback Host headers."""
+    host = (host_header or "").strip().lower()
+    if not host:
+        return True
+    allowed = {
+        "127.0.0.1",
+        f"127.0.0.1:{bound_port}",
+        "localhost",
+        f"localhost:{bound_port}",
+    }
+    return host in allowed
+
+
+def _validate_bridge_origin(origin_header: str) -> tuple[bool, str]:
+    """Allow only browser extension origins or non-browser local clients (no web origins)."""
+    origin = (origin_header or "").strip()
+    if not origin:
+        return True, ""
+    low = origin.lower()
+    if any(low.startswith(prefix) for prefix in _ALLOWED_EXTENSION_ORIGIN_PREFIXES):
+        return True, origin
+    return False, ""
 
 _CHROMIUM_BINARIES = {
     "google-chrome",
@@ -133,18 +172,38 @@ class BrowserTabBridge:
             def log_message(self, _fmt: str, *_args: Any) -> None:
                 return
 
-            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            def _check_security(self) -> tuple[bool, str]:
+                if not _is_allowed_bridge_host(self.headers.get("Host", ""), bridge.port):
+                    self._send_json(403, {"error": "forbidden_host"})
+                    return False, ""
+                ok_origin, ext_origin = _validate_bridge_origin(self.headers.get("Origin", ""))
+                if not ok_origin:
+                    self._send_json(403, {"error": "forbidden_origin"})
+                    return False, ""
+                return True, ext_origin
+
+            def _send_json(
+                self, code: int, payload: dict[str, Any], ext_origin: str = ""
+            ) -> None:
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
+                if ext_origin:
+                    self.send_header("Access-Control-Allow-Origin", ext_origin)
+                    self.send_header("Vary", "Origin")
                 self.end_headers()
                 self.wfile.write(raw)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
+                ok, ext_origin = self._check_security()
+                if not ok:
+                    return
                 self.send_response(204)
-                self.send_header("Access-Control-Allow-Origin", "*")
+                if ext_origin:
+                    self.send_header("Access-Control-Allow-Origin", ext_origin)
+                    self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header(
                     "Access-Control-Allow-Headers",
@@ -153,11 +212,14 @@ class BrowserTabBridge:
                 self.end_headers()
 
             def do_GET(self) -> None:  # noqa: N802
+                ok, ext_origin = self._check_security()
+                if not ok:
+                    return
                 if self.path.startswith("/health"):
-                    self._send_json(200, {"ok": True, "service": "hand-mpris"})
+                    self._send_json(200, {"ok": True, "service": "hand-mpris"}, ext_origin)
                     return
                 if not self.path.startswith("/poll"):
-                    self._send_json(404, {"error": "not_found"})
+                    self._send_json(404, {"error": "not_found"}, ext_origin)
                     return
 
                 browser_hdr = self.headers.get("X-Browser", "").strip()
@@ -165,7 +227,7 @@ class BrowserTabBridge:
                 spotify_hdr = self.headers.get("X-Spotify-Web", "").strip()
                 instance = self.headers.get("X-Instance-ID", "").strip()
                 if not instance:
-                    self._send_json(200, {"action": "noop"})
+                    self._send_json(200, {"action": "noop"}, ext_origin)
                     return
                 with bridge._lock:
                     bridge._last_poll_ts = time.monotonic()
@@ -189,23 +251,35 @@ class BrowserTabBridge:
                             bridge._instance_polls[instance] = bridge._last_poll_ts
                             if cmd["id"] not in bridge._pending_acks:
                                 continue
-                        self._send_json(200, cmd)
+                        self._send_json(200, cmd, ext_origin)
                         return
                     except queue.Empty:
                         continue
 
-                self._send_json(200, {"action": "noop"})
+                self._send_json(200, {"action": "noop"}, ext_origin)
 
             def do_POST(self) -> None:  # noqa: N802
+                ok, ext_origin = self._check_security()
+                if not ok:
+                    return
                 if not self.path.startswith("/ack"):
-                    self._send_json(404, {"error": "not_found"})
+                    self._send_json(404, {"error": "not_found"}, ext_origin)
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_content_length"}, ext_origin)
+                    return
+                if length < 0 or length > _MAX_ACK_BODY_BYTES:
+                    self._send_json(413, {"error": "payload_too_large"}, ext_origin)
+                    return
+                try:
                     raw = self.rfile.read(length) if length > 0 else b"{}"
                     data = json.loads(raw.decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise ValueError("JSON body must be an object")
                 except Exception:
-                    self._send_json(400, {"error": "invalid_json"})
+                    self._send_json(400, {"error": "invalid_json"}, ext_origin)
                     return
 
                 cmd_id = data.get("id")
@@ -218,7 +292,7 @@ class BrowserTabBridge:
                     holder.update(data)
                     holder["instanceId"] = instance
                     ev.set()
-                self._send_json(200, {"ok": True})
+                self._send_json(200, {"ok": True}, ext_origin)
 
         try:
             ThreadingHTTPServer.allow_reuse_address = True
@@ -365,7 +439,14 @@ class ManagedTabManager:
         self._cleanup_stale_profiles()
 
     def open_url(self, url: str, browser_cmd: str = "") -> TabActionResult:
-        """Open URL via connected extension (exact tab) or managed browser fallback."""
+        """Open an http(s) URL via connected extension (exact tab) or managed browser fallback."""
+        if not is_safe_http_url(url):
+            return TabActionResult(
+                ok=False,
+                status="error",
+                mode="external",
+                detail="Refused non-HTTP(S) URL",
+            )
         # Tier 1: Companion browser extension (opens real tab in existing browser window)
         if self._bridge.is_extension_connected:
             ack = self._bridge.send_command("open", {"url": url}, timeout=2.5)
