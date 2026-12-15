@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from hand_mpris.mpris import (
     PlayerInfo,
     SystemVolumeController,
@@ -32,6 +34,7 @@ def test_select_target_player_respects_preference() -> None:
     assert chosen.identity == "Spotify"
 
 
+@pytest.mark.io
 def test_system_volume_controller_uses_wpctl() -> None:
     calls: list[list[str]] = []
 
@@ -59,6 +62,7 @@ def test_system_volume_controller_uses_wpctl() -> None:
     ]
 
 
+@pytest.mark.io
 def test_readonly_chrome_volume_1_falls_back_consistently_for_up_and_down() -> None:
     """A browser returning static Volume=1.0 and ignoring Set() must fall back to PipeWire for BOTH + and -."""
     import asyncio
@@ -106,6 +110,7 @@ def test_readonly_chrome_volume_1_falls_back_consistently_for_up_and_down() -> N
         ctrl.close()
 
 
+@pytest.mark.io
 def test_writable_mpris_player_stays_on_mpris_at_max_bound() -> None:
     """A player that genuinely supports MPRIS Volume writes should stay on MPRIS even at 100%."""
     import asyncio

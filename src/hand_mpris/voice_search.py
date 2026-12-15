@@ -24,8 +24,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
-import sounddevice as sd
 import speech_recognition as sr
+
+try:
+    import sounddevice as sd
+except Exception:  # pragma: no cover - headless CI containers without PortAudio
+    sd = None  # type: ignore[assignment]
 
 from hand_mpris.platform_info import detached_popen_kwargs, is_windows
 from hand_mpris.resolvers import resolve_voice_command
@@ -374,6 +378,8 @@ class MicrophoneRecorder:
                     self._pw_proc = None
 
             # Fallback to sounddevice InputStream
+            if sd is None:
+                return False, "No microphone backend available (pw-record / PortAudio missing)"
             try:
                 def _audio_cb(indata: np.ndarray, _frames: int, _time_info: Any, status: Any) -> None:
                     if status:

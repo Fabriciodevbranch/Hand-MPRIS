@@ -1,7 +1,8 @@
-"""Bundled resource lookup and automatic MediaPipe model download helpers."""
+"""Bundled resource lookup and SHA-256-verified MediaPipe model download helpers."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import urllib.request
@@ -18,7 +19,30 @@ HAND_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 )
+# Pinned SHA-256 digest of the official MediaPipe float16/1 hand_landmarker.task model
+HAND_LANDMARKER_SHA256 = (
+    "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+)
 _MIN_VALID_MODEL_BYTES = 100_000  # Sanity check against truncated/HTML error pages
+
+
+def compute_sha256(path: Path) -> str:
+    """Compute lowercase hexadecimal SHA-256 digest of a file."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def verify_file_sha256(path: Path, expected_sha256: str) -> bool:
+    """Return True if file exists and its SHA-256 matches expected_sha256."""
+    if not path.is_file():
+        return False
+    return compute_sha256(path).lower() == expected_sha256.strip().lower()
 
 
 def user_data_dir() -> Path:
@@ -44,9 +68,16 @@ def get_app_icon_path() -> Path | None:
 
 
 def get_extension_dir() -> Path | None:
-    """Locate the browser_extension/ directory when running from a checkout."""
+    """Locate the companion MV3 browser_extension directory.
+
+    Works identically in editable checkouts, wheel installs (pip install hand-mpris),
+    and standalone packaged binaries by checking bundled package data first.
+    """
+    pkg_ext = Path(__file__).resolve().parent / "data" / "browser_extension"
+    if (pkg_ext / "manifest.json").is_file():
+        return pkg_ext
     repo_ext = Path(__file__).resolve().parents[2] / "browser_extension"
-    if repo_ext.is_dir():
+    if (repo_ext / "manifest.json").is_file():
         return repo_ext
     return None
 
@@ -54,13 +85,20 @@ def get_extension_dir() -> Path | None:
 def ensure_hand_landmarker_model(
     model_path: Path | None = None,
     url: str = HAND_LANDMARKER_URL,
+    expected_sha256: str | None = HAND_LANDMARKER_SHA256,
     on_status: Callable[[str], None] | None = None,
     timeout: float = 30.0,
 ) -> Path:
-    """Return path to ``hand_landmarker.task``, auto-downloading it on first run if missing."""
+    """Return path to ``hand_landmarker.task``, auto-downloading and verifying SHA-256 if missing."""
     candidate = model_path if model_path is not None else default_model_path()
     if candidate.is_file() and candidate.stat().st_size >= _MIN_VALID_MODEL_BYTES:
-        return candidate
+        if expected_sha256 and not verify_file_sha256(candidate, expected_sha256):
+            logger.warning(
+                "Existing model at %s failed SHA-256 verification; re-downloading",
+                candidate,
+            )
+        else:
+            return candidate
 
     # If default_model_path() points inside a read-only site-packages tree, use user data dir
     target = candidate
@@ -70,7 +108,8 @@ def ensure_hand_landmarker_model(
         target = user_data_dir() / "hand_landmarker.task"
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_file() and target.stat().st_size >= _MIN_VALID_MODEL_BYTES:
-            return target
+            if not expected_sha256 or verify_file_sha256(target, expected_sha256):
+                return target
 
     if on_status is not None:
         on_status("Downloading MediaPipe hand tracking model (~7.5 MB)…")
@@ -82,18 +121,27 @@ def ensure_hand_landmarker_model(
             url,
             headers={"User-Agent": f"HandMPRIS/{__version__}"},
         )
+        hasher = hashlib.sha256()
         with urllib.request.urlopen(req, timeout=timeout) as resp, tmp_path.open("wb") as out:
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
                     break
+                hasher.update(chunk)
                 out.write(chunk)
 
         if tmp_path.stat().st_size < _MIN_VALID_MODEL_BYTES:
             raise RuntimeError("Downloaded hand_landmarker.task appears incomplete")
 
+        digest = hasher.hexdigest().lower()
+        if expected_sha256 and digest != expected_sha256.strip().lower():
+            raise RuntimeError(
+                f"SHA-256 mismatch for downloaded hand_landmarker.task "
+                f"(expected {expected_sha256}, got {digest})"
+            )
+
         os.replace(tmp_path, target)
-        logger.info("Downloaded MediaPipe hand model to %s", target)
+        logger.info("Downloaded & verified MediaPipe hand model (%s)", digest[:12])
         return target
     except Exception as exc:
         try:
@@ -102,6 +150,6 @@ def ensure_hand_landmarker_model(
         except OSError:
             pass
         raise RuntimeError(
-            f"Could not download MediaPipe hand_landmarker.task automatically ({exc}). "
+            f"Could not download verified MediaPipe hand_landmarker.task ({exc}). "
             f"Download it manually from {url} into {target}."
         ) from exc
