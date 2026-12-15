@@ -4,12 +4,40 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hand-mpris"
-version = "1.0.0"
+version = "1.0.1"
 description = "Cross-platform Linux & Windows hand-gesture media, voice, mouse & photo controller with a cozy PySide6 UI."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [
     { name = "Fabricio Henrique", email = "fabricio.henrique4@gmail.com" },
+]
+keywords = [
+    "mpris",
+    "hand-tracking",
+    "gestures",
+    "mediapipe",
+    "pyside6",
+    "voice-assistant",
+    "whisper",
+    "pipewire",
+    "linux",
+    "windows",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Desktop Environment",
 ]
 requires-python = ">=3.11"
 dependencies = [
@@ -37,11 +65,16 @@ dev = [
 hand-mpris = "hand_mpris.main:main"
 
 [project.urls]
+Homepage = "https://github.com/Fabriciodevbranch/Hand-MPRIS"
 Repository = "https://github.com/Fabriciodevbranch/Hand-MPRIS"
 Issues = "https://github.com/Fabriciodevbranch/Hand-MPRIS/issues"
+Changelog = "https://github.com/Fabriciodevbranch/Hand-MPRIS/blob/master/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+hand_mpris = ["data/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,6 +1,25 @@
 # Hand MPRIS
 
+[![CI](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml/badge.svg)](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-7E57C2.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3B82F6.svg)](https://www.python.org/)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-D84A8B.svg)](#supported-platforms)
+
+> *Started as a Linux MPRIS2 controller — now cross-platform on **Linux** and **Windows** (with **macOS** planned next)!*
+
 Control your media players on **Linux** and **Windows** (Chrome/Chromium, Edge, Spotify, YouTube Music, Firefox, VLC, MPV, etc.) using real-time webcam hand gestures, wrapped in a unified **PySide6 (Qt 6)** desktop application with **4 switchable themes** (**Lavender** default, **Soft Pink & White**, **Cozy Blue**, and **Twilight Dark**), a multilingual **Voice Assistant**, **Spotify Web Connect** fallback, and opt-in **Experimental Modes** (**Mouse Control Mode**, **Picture Capture Mode**, and **Circular Index-Finger Volume**).
+
+<p align="center">
+  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.0.1 — Lavender, Soft Pink &amp; White, Cozy Blue (Mouse Mode), and Twilight Dark (Picture Mode)" width="100%" />
+</p>
+
+---
+
+## Privacy & Local-First Design
+- **100% Local Video Processing**: Webcam frames are analyzed strictly in memory on your PC via MediaPipe — no video ever leaves your machine (except photos you intentionally save locally in Picture Mode).
+- **Offline Voice Option**: With **Auto-Detect Language (Local Whisper)** enabled, speech recognition runs 100% locally on CPU (`faster-whisper`). Only the optional manual speech mode sends voice clips to Google's speech endpoint via `SpeechRecognition`.
+- **Loopback-Only Extension Bridge**: The optional browser extension communicates strictly over `127.0.0.1:38471` (localhost only) and closes only tabs opened by Hand MPRIS.
+- **Zero Telemetry**: No analytics, tracking, or background reporting. See [SECURITY.md](SECURITY.md) for details.
 
 ---
 
@@ -143,7 +162,7 @@ flowchart LR
     Intent -.->|"Solo Voice Media"| Media
     FSM -->|"1-Finger Voice / 2-Finger FILO Close"| Voice
     Media -.->|"Spotify Web Connect"| Tab
-    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.0.0)\nFILO Tabs & open.spotify.com"]
+    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.0.1)\nFILO Tabs & open.spotify.com"]
 ```
 
 ### Project Structure
@@ -154,7 +173,7 @@ controling/
 ├── pyproject.toml                   # Cross-platform dependencies (PySide6-Essentials + OS markers)
 ├── README.md
 ├── docs/
-│   └── architecture.drawio          # Editable draw.io system architecture diagram (v1.0.0)
+│   └── architecture.drawio          # Editable draw.io system architecture diagram (v1.0.1)
 ├── assets/
 │   ├── icon.png                     # 512x512 transparent Lavender app icon
 │   ├── icons/hicolor/*/apps/        # Linux hicolor app icons
@@ -165,7 +184,7 @@ controling/
 │   └── background.js                # FILO tab stack, X-Instance-ID, and open.spotify.com scripting
 ├── src/
 │   └── hand_mpris/
-│       ├── __init__.py              # Package version (__version__ = "1.0.0")
+│       ├── __init__.py              # Package version (__version__ = "1.0.1")
 │       ├── main.py                  # CLI & GUI entry point (--headless, --mode, --camera, --player)
 │       ├── platform_info.py         # OS detection (Linux distro/session, Windows 10/11) & OS helpers
 │       ├── config.py                # Typed AppConfig (ui_theme, app_mode, sensitivity) & JSON store
@@ -217,31 +236,21 @@ sudo dnf install -y python3 wireplumber pipewire-utils portaudio xdg-utils xdg-u
 sudo pacman -S --needed python wireplumber pipewire portaudio xdg-utils xdg-user-dirs curl
 ```
 
-Create a virtual environment, install Hand MPRIS, download the hand model, and launch:
+Create a virtual environment, install Hand MPRIS, and launch *(the ~7.5 MB MediaPipe hand tracking model downloads automatically on first run)*:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -e ".[dev]"
-
-mkdir -p assets
-curl -fsSL -o assets/hand_landmarker.task \
-  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
-
 .venv/bin/hand-mpris
 ```
 
 ### Windows (Windows 10 / 11 — PowerShell)
 
-Requires **Python 3.11+**:
+Requires **Python 3.11+** *(the MediaPipe hand tracking model downloads automatically on first run)*:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install --upgrade pip
 .\.venv\Scripts\pip install -e ".[dev]"
-
-New-Item -ItemType Directory -Force -Path assets | Out-Null
-Invoke-WebRequest -Uri "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" `
-  -OutFile "assets\hand_landmarker.task"
-
 .\.venv\Scripts\hand-mpris
 ```
 
@@ -298,7 +307,15 @@ Works on **Chrome, Chromium, Edge, Brave, and Firefox** on both **Linux and Wind
 
 ## Architecture Diagram
 
-An editable draw.io diagram of the v1.0.0 cross-platform architecture is available in [`docs/architecture.drawio`](docs/architecture.drawio).
+An editable draw.io diagram of the v1.0.1 cross-platform architecture is available in [`docs/architecture.drawio`](docs/architecture.drawio).
+
+---
+
+## Contributing & Release History
+
+- Want to help out? Read [CONTRIBUTING.md](CONTRIBUTING.md).
+- Release history lives in [CHANGELOG.md](CHANGELOG.md).
+- Privacy & security reporting policy: [SECURITY.md](SECURITY.md).
 
 ---
 

@@ -14,6 +14,7 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
 from hand_mpris.config import default_model_path
+from hand_mpris.resources import ensure_hand_landmarker_model
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +46,16 @@ class HandTracker:
         min_detection_confidence: float = 0.55,
         min_presence_confidence: float = 0.55,
         min_tracking_confidence: float = 0.50,
+        auto_download: bool = True,
     ) -> None:
         self._model_path = model_path or default_model_path()
         if not self._model_path.exists():
-            raise FileNotFoundError(
-                f"MediaPipe hand landmarker model not found at {self._model_path}"
-            )
+            if auto_download:
+                self._model_path = ensure_hand_landmarker_model(self._model_path)
+            else:
+                raise FileNotFoundError(
+                    f"MediaPipe hand landmarker model not found at {self._model_path}"
+                )
 
         base_options = mp_python.BaseOptions(model_asset_path=str(self._model_path))
         options = mp_vision.HandLandmarkerOptions(
