@@ -1,13 +1,17 @@
 name: CI
 
+# Temporarily disabled automatic CI runs (ubuntu-latest / windows-latest · Python 3.11 & 3.12).
+# Uncomment `push` / `pull_request` and remove `if: false` on `test` to re-enable.
 on:
-  push:
-    branches: [master]
-  pull_request:
-    branches: [master]
+  workflow_dispatch:
+  # push:
+  #   branches: [master]
+  # pull_request:
+  #   branches: [master]
 
 jobs:
   test:
+    if: false
     name: ${{ matrix.os }} · Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     strategy:

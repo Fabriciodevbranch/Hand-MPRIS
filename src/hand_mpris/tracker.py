@@ -14,7 +14,11 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
 from hand_mpris.config import default_model_path
-from hand_mpris.resources import ensure_hand_landmarker_model
+from hand_mpris.resources import (
+    HAND_LANDMARKER_SHA256,
+    ensure_hand_landmarker_model,
+    verify_file_sha256,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +73,22 @@ class HandTracker:
         min_tracking_confidence: float = 0.50,
         auto_download: bool = True,
         num_hands: int = 2,
+        expected_sha256: str | None = HAND_LANDMARKER_SHA256,
     ) -> None:
         self._model_path = model_path or default_model_path()
-        if not self._model_path.exists():
-            if auto_download:
-                self._model_path = ensure_hand_landmarker_model(self._model_path)
-            else:
+        if auto_download:
+            self._model_path = ensure_hand_landmarker_model(
+                self._model_path,
+                expected_sha256=expected_sha256,
+            )
+        else:
+            if not self._model_path.is_file():
                 raise FileNotFoundError(
                     f"MediaPipe hand landmarker model not found at {self._model_path}"
+                )
+            if expected_sha256 and not verify_file_sha256(self._model_path, expected_sha256):
+                raise RuntimeError(
+                    f"MediaPipe hand landmarker model at {self._model_path} failed SHA-256 verification"
                 )
 
         base_options = mp_python.BaseOptions(model_asset_path=str(self._model_path))

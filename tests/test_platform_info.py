@@ -10,6 +10,7 @@ from hand_mpris.platform_info import (
     detect_windows_display_name,
     detached_popen_kwargs,
     get_os_family,
+    trim_process_memory,
 )
 
 
@@ -56,3 +57,4 @@ def test_detached_popen_kwargs_per_os() -> None:
     win_kw = detached_popen_kwargs("win32")
     assert "creationflags" in win_kw
     assert "start_new_session" not in win_kw
+    trim_process_memory()

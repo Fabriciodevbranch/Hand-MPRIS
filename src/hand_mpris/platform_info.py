@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import platform
@@ -203,3 +204,41 @@ def open_path_in_file_manager(path: Path) -> bool:
     except Exception as exc:
         logger.warning("Could not open path %s: %s", path, exc)
         return False
+
+
+_LIBC_MALLOC_TRIM: Any = None
+_LIBC_PROBED: bool = False
+
+
+def trim_process_memory() -> None:
+    """Collect Python garbage and ask the OS allocator to release freed native heap pages.
+
+    On Linux (glibc), ``malloc_trim(0)`` returns freed per-thread arena pages from
+    native C++ libraries (MediaPipe/LiteRT, CTranslate2 Whisper, OpenCV) back to
+    the kernel instead of letting RSS climb across service start/stop cycles.
+    """
+    global _LIBC_MALLOC_TRIM, _LIBC_PROBED
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        if not _LIBC_PROBED:
+            _LIBC_PROBED = True
+            try:
+                import ctypes
+
+                libc = ctypes.CDLL("libc.so.6")
+                _LIBC_MALLOC_TRIM = getattr(libc, "malloc_trim", None)
+            except Exception:
+                _LIBC_MALLOC_TRIM = None
+        if _LIBC_MALLOC_TRIM is not None:
+            try:
+                _LIBC_MALLOC_TRIM(0)
+            except Exception:
+                pass
+    elif sys.platform == "win32":
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            ctypes.windll.psapi.EmptyWorkingSet(handle)
+        except Exception:
+            pass

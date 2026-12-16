@@ -132,3 +132,44 @@ def test_ensure_model_rejects_truncated_download(tmp_path: Path, monkeypatch) ->
         resources.ensure_hand_landmarker_model(target)
     assert not target.exists()
     assert not target.with_suffix(".task.tmp").exists()
+
+
+def test_hand_tracker_enforces_sha256_even_when_model_file_exists(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """HandTracker must verify existing files via resources.py, never bypassing SHA-256."""
+    from hand_mpris import tracker as tracker_mod
+
+    tampered = tmp_path / "hand_landmarker.task"
+    tampered.write_bytes(b"tampered" * 20_000)
+
+    create_called = False
+
+    def _forbid_create(*_args, **_kwargs):
+        nonlocal create_called
+        create_called = True
+        raise AssertionError("MediaPipe should never load an unverified model")
+
+    monkeypatch.setattr(
+        tracker_mod.mp_vision.HandLandmarker,
+        "create_from_options",
+        staticmethod(_forbid_create),
+    )
+
+    # 1. With auto_download=False, tampered existing file MUST be rejected before MediaPipe loads it
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        tracker_mod.HandTracker(model_path=tampered, auto_download=False)
+    assert create_called is False
+
+    # 2. With auto_download=True, existing file STILL goes through ensure_hand_landmarker_model
+    ensure_calls: list[Path] = []
+
+    def _fake_ensure(path: Path, expected_sha256=None):
+        ensure_calls.append(path)
+        raise RuntimeError("Verified download required")
+
+    monkeypatch.setattr(tracker_mod, "ensure_hand_landmarker_model", _fake_ensure)
+    with pytest.raises(RuntimeError, match="Verified download required"):
+        tracker_mod.HandTracker(model_path=tampered, auto_download=True)
+    assert ensure_calls == [tampered]
+    assert create_called is False

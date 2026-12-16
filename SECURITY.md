@@ -28,11 +28,11 @@ Hand MPRIS uses your webcam, (optionally) microphone, and desktop input controls
 1. **MediaPipe Hand Landmarker (`hand_landmarker.task`, ~7.5 MB)**
    - **When**: Downloaded automatically on first run only if not already present locally (`assets/hand_landmarker.task` or your user app data directory).
    - **Source**: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`
-   - **Integrity Check**: Verified against the pinned **SHA-256** digest before atomic activation (`src/hand_mpris/resources.py`):
+   - **Integrity Check**: Verified against the pinned **SHA-256** digest on every tracker initialization (`src/hand_mpris/tracker.py` → `src/hand_mpris/resources.py`), for both newly downloaded and existing local/cached files:
      ```text
      fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
      ```
-     If a downloaded or cached file fails SHA-256 verification, the temporary file is deleted immediately and Hand MPRIS refuses to load it.
+     If a downloaded or cached file fails SHA-256 verification, any temporary file is deleted immediately and Hand MPRIS refuses to load the unverified model (re-downloading a verified copy when auto-download is enabled, or failing closed when disabled).
 2. **Optional Local Whisper Models (`base` ~145 MB or `small` ~460 MB)**
    - **When**: Downloaded only if the user enables the Voice Assistant with **Auto-Detect Language (Local Whisper)**.
    - **Source**: Downloaded and cached locally via `faster-whisper` / HuggingFace Hub (`huggingface_hub` manages file integrity via LFS SHA-256 hashes).
@@ -57,8 +57,9 @@ The companion browser extension communicates with Hand MPRIS over `http://127.0.
 
 | Version | Supported |
 | :--- | :--- |
-| `1.0.x` | Yes |
-| `< 1.0.0` | No (please upgrade to `1.0.x`) |
+| `1.1.x` *(current: `v1.1.1`)* | Yes |
+| `1.0.x` | Security fixes only |
+| `< 1.0.0` | No (please upgrade to `1.1.x`) |
 
 ## Reporting a Vulnerability
 
