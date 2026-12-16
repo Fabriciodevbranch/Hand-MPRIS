@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hand MPRIS Tab Bridge",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Lets Hand MPRIS open voice-command tabs, close them in FILO order with 2 fingers, and control Spotify Web (including Spotify Connect sessions) when MPRIS is absent.",
   "permissions": [
     "tabs",

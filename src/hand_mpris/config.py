@@ -10,7 +10,8 @@ from pathlib import Path
 
 from hand_mpris.platform_info import is_windows
 
-VALID_UI_THEMES: tuple[str, ...] = ("lavender", "pink", "blue", "dark")
+VALID_UI_THEMES: tuple[str, ...] = ("lavender", "pink", "blue", "olive", "dark")
+VALID_CAMERA_FORMATS: tuple[str, ...] = ("auto", "mjpeg", "yuyv")
 
 
 def default_config_path() -> Path:
@@ -44,16 +45,18 @@ class AppConfig:
     """User-configurable settings for camera, MPRIS, Voice Assistant, and v0.3.0 experimental modes."""
 
     # Appearance
-    ui_theme: str = "lavender"  # "lavender" (default), "pink", "blue", or "dark"
+    ui_theme: str = "lavender"  # "lavender" (default), "pink", "blue", "olive", or "dark"
 
     # Service & camera
     service_enabled: bool = False
     camera_device: str = ""  # e.g., "/dev/video2" or "" for auto-select first available
     mirror_video: bool = True
     show_preview: bool = True
+    show_tracking_overlay: bool = True
     frame_width: int = 640
     frame_height: int = 480
     target_fps: int = 30
+    camera_format: str = "auto"  # "auto" (default), "mjpeg", or "yuyv" (YUY2 on Windows)
 
     # Sensitivity settings (0.1 = least sensitive / requires larger motion, 1.0 = most sensitive)
     swipe_sensitivity: float = 0.55
@@ -90,6 +93,7 @@ class AppConfig:
     experimental_circular_volume: bool = False
 
     # Experimental v0.3.0: Mouse Control Mode settings
+    mouse_primary_hand: str = "right"  # "right" (default) or "left"; secondary hand triggers scroll
     mouse_tracking_mode: str = "relative"  # "relative" (default trackpad) or "absolute" (screen map)
     mouse_sensitivity: float = 0.55  # 0.1..1.0 cursor speed (relative mode)
     mouse_smoothing: float = 0.55  # 0.0..1.0 pointer smoothing against jitter
@@ -118,6 +122,13 @@ class AppConfig:
         self.frame_width = max(320, min(1920, int(self.frame_width)))
         self.frame_height = max(240, min(1080, int(self.frame_height)))
         self.target_fps = max(10, min(60, int(self.target_fps)))
+        fmt_norm = str(self.camera_format or "auto").strip().lower()
+        if fmt_norm == "mjpg":
+            fmt_norm = "mjpeg"
+        elif fmt_norm == "yuy2":
+            fmt_norm = "yuyv"
+        self.camera_format = fmt_norm if fmt_norm in VALID_CAMERA_FORMATS else "auto"
+        self.show_tracking_overlay = bool(self.show_tracking_overlay)
         if self.voice_whisper_model not in ("base", "small"):
             self.voice_whisper_model = "base"
         if self.voice_default_music_service not in ("ytmusic", "youtube"):
@@ -127,6 +138,10 @@ class AppConfig:
         if not isinstance(self.voice_site_shortcuts, dict):
             self.voice_site_shortcuts = {}
         self.experimental_circular_volume = bool(self.experimental_circular_volume)
+        if str(self.mouse_primary_hand or "right").strip().lower() not in ("right", "left"):
+            self.mouse_primary_hand = "right"
+        else:
+            self.mouse_primary_hand = str(self.mouse_primary_hand).strip().lower()
         if self.mouse_tracking_mode not in ("relative", "absolute"):
             self.mouse_tracking_mode = "relative"
         self.mouse_sensitivity = max(0.1, min(1.0, float(self.mouse_sensitivity)))

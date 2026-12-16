@@ -32,11 +32,14 @@ _MOUSEEVENTF_LEFTDOWN = 0x0002
 _MOUSEEVENTF_LEFTUP = 0x0004
 _MOUSEEVENTF_RIGHTDOWN = 0x0008
 _MOUSEEVENTF_RIGHTUP = 0x0010
+_MOUSEEVENTF_WHEEL = 0x0800
+_MOUSEEVENTF_HWHEEL = 0x1000
 _MOUSEEVENTF_VIRTUALDESK = 0x4000
 _MOUSEEVENTF_ABSOLUTE = 0x8000
+_WHEEL_DELTA = 120
 
 
-def _win32_send_mouse_input(dx: int, dy: int, flags: int) -> bool:
+def _win32_send_mouse_input(dx: int, dy: int, flags: int, mouse_data: int = 0) -> bool:
     """Emit a single Win32 MOUSEINPUT event via user32.SendInput."""
     try:
         import ctypes
@@ -58,7 +61,17 @@ def _win32_send_mouse_input(dx: int, dy: int, flags: int) -> bool:
                 ("mi", _MOUSEINPUT),
             ]
 
-        inp = _INPUT(type=_INPUT_MOUSE, mi=_MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0))
+        inp = _INPUT(
+            type=_INPUT_MOUSE,
+            mi=_MOUSEINPUT(
+                dx=dx,
+                dy=dy,
+                mouseData=int(mouse_data) & 0xFFFFFFFF,
+                dwFlags=flags,
+                time=0,
+                dwExtraInfo=0,
+            ),
+        )
         sent = ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
         return bool(sent == 1)
     except Exception as exc:
@@ -99,6 +112,8 @@ class MouseInputController:
         self._tracking_mode: str = "relative"
         self._rem_dx: float = 0.0
         self._rem_dy: float = 0.0
+        self._rem_scroll_x: float = 0.0
+        self._rem_scroll_y: float = 0.0
         self._left_is_down: bool = False
         self._last_error: str = ""
         self._screen_size: tuple[int, int] = (1920, 1080)
@@ -136,6 +151,8 @@ class MouseInputController:
             self._tracking_mode = mode
             self._rem_dx = 0.0
             self._rem_dy = 0.0
+            self._rem_scroll_x = 0.0
+            self._rem_scroll_y = 0.0
             self._last_error = ""
 
             # 0. Windows native Win32 SendInput
@@ -152,6 +169,7 @@ class MouseInputController:
                 if mode == "absolute":
                     caps = {
                         e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
+                        e.EV_REL: [e.REL_WHEEL, e.REL_HWHEEL],
                         e.EV_ABS: [
                             (e.ABS_X, AbsInfo(value=0, min=0, max=_ABS_MAX, fuzz=0, flat=0, resolution=0)),
                             (e.ABS_Y, AbsInfo(value=0, min=0, max=_ABS_MAX, fuzz=0, flat=0, resolution=0)),
@@ -165,7 +183,7 @@ class MouseInputController:
                 else:
                     caps = {
                         e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT],
-                        e.EV_REL: [e.REL_X, e.REL_Y],
+                        e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL, e.REL_HWHEEL],
                     }
                     self._uinput = UInput(
                         caps,
@@ -204,6 +222,8 @@ class MouseInputController:
             self._backend = ""
             self._rem_dx = 0.0
             self._rem_dy = 0.0
+            self._rem_scroll_x = 0.0
+            self._rem_scroll_y = 0.0
 
     def dispatch(self, event: MouseEvent) -> tuple[bool, str]:
         """Apply a single MouseEvent to the OS pointer.
@@ -284,7 +304,27 @@ class MouseInputController:
             self._win32_sender(0, 0, _MOUSEEVENTF_RIGHTUP)
             return True, "Right Click"
 
+        if et == MouseEventType.SCROLL:
+            self._rem_scroll_x += event.dx
+            self._rem_scroll_y += event.dy
+            sx = int(round(self._rem_scroll_x))
+            sy = int(round(self._rem_scroll_y))
+            if sx != 0 or sy != 0:
+                self._rem_scroll_x -= sx
+                self._rem_scroll_y -= sy
+                if sy != 0:
+                    self._send_win32_wheel(_MOUSEEVENTF_WHEEL, sy * _WHEEL_DELTA)
+                if sx != 0:
+                    self._send_win32_wheel(_MOUSEEVENTF_HWHEEL, sx * _WHEEL_DELTA)
+            return False, ""
+
         return False, ""
+
+    def _send_win32_wheel(self, flag: int, delta: int) -> None:
+        try:
+            self._win32_sender(0, 0, flag, int(delta) & 0xFFFFFFFF)
+        except TypeError:
+            self._win32_sender(0, int(delta), flag)
 
     def _dispatch_uinput_locked(self, event: MouseEvent) -> tuple[bool, str]:
         from evdev import ecodes as e
@@ -343,6 +383,21 @@ class MouseInputController:
             ui.syn()
             return True, "Right Click"
 
+        if et == MouseEventType.SCROLL:
+            self._rem_scroll_x += event.dx
+            self._rem_scroll_y += event.dy
+            sx = int(round(self._rem_scroll_x))
+            sy = int(round(self._rem_scroll_y))
+            if sx != 0 or sy != 0:
+                self._rem_scroll_x -= sx
+                self._rem_scroll_y -= sy
+                if sy != 0:
+                    ui.write(e.EV_REL, e.REL_WHEEL, sy)
+                if sx != 0:
+                    ui.write(e.EV_REL, e.REL_HWHEEL, sx)
+                ui.syn()
+            return False, ""
+
         return False, ""
 
     def _dispatch_xdotool_locked(self, event: MouseEvent) -> tuple[bool, str]:
@@ -390,6 +445,30 @@ class MouseInputController:
         if et == MouseEventType.RIGHT_CLICK:
             subprocess.run(["xdotool", "click", "3"], check=False, timeout=1.0)
             return True, "Right Click"
+
+        if et == MouseEventType.SCROLL:
+            self._rem_scroll_x += event.dx
+            self._rem_scroll_y += event.dy
+            sx = int(round(self._rem_scroll_x))
+            sy = int(round(self._rem_scroll_y))
+            if sx != 0 or sy != 0:
+                self._rem_scroll_x -= sx
+                self._rem_scroll_y -= sy
+                if sy != 0:
+                    btn = "4" if sy > 0 else "5"
+                    subprocess.run(
+                        ["xdotool", "click", "--repeat", str(abs(sy)), btn],
+                        check=False,
+                        timeout=1.0,
+                    )
+                if sx != 0:
+                    btn = "7" if sx > 0 else "6"
+                    subprocess.run(
+                        ["xdotool", "click", "--repeat", str(abs(sx)), btn],
+                        check=False,
+                        timeout=1.0,
+                    )
+            return False, ""
 
         return False, ""
 

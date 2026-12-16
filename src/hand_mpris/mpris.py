@@ -58,6 +58,76 @@ class ActionResult:
     volume_level: float | None = None
 
 
+@dataclass(frozen=True)
+class MediaTrackStatus:
+    """Current playback metadata, timeline, and volume snapshot for UI display."""
+
+    player_name: str = ""
+    bus_name: str = ""
+    playback_status: str = "Stopped"
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    art_url: str = ""
+    art_bytes: bytes | None = None
+    position_sec: float | None = None
+    duration_sec: float | None = None
+    volume_percent: int | None = None
+    volume_backend: str = ""
+
+
+def _unwrap_variant(value: Any) -> Any:
+    """Unwrap dbus_next Variant objects safely."""
+    if Variant is not None and isinstance(value, Variant):
+        return value.value
+    if hasattr(value, "value") and type(value).__name__ == "Variant":
+        return value.value
+    return value
+
+
+def sanitize_art_url(url: str) -> str:
+    """Allow only safe local file:// or web http(s):// artwork URLs."""
+    cleaned = (url or "").strip()
+    low = cleaned.lower()
+    if low.startswith(("file://", "https://", "http://")):
+        return cleaned
+    return ""
+
+
+def parse_mpris_metadata(raw_metadata: Any) -> tuple[str, str, str, str, float | None]:
+    """Extract (title, artist, album, art_url, duration_sec) from MPRIS Metadata dict."""
+    meta = _unwrap_variant(raw_metadata)
+    if not isinstance(meta, dict):
+        return "", "", "", "", None
+
+    def _get(key: str) -> Any:
+        return _unwrap_variant(meta.get(key))
+
+    title = str(_get("xesam:title") or "").strip()
+    raw_artist = _get("xesam:artist")
+    if isinstance(raw_artist, (list, tuple)):
+        artist = ", ".join(str(_unwrap_variant(a)).strip() for a in raw_artist if str(_unwrap_variant(a)).strip())
+    elif raw_artist:
+        artist = str(raw_artist).strip()
+    else:
+        artist = ""
+
+    album = str(_get("xesam:album") or "").strip()
+    art_url = sanitize_art_url(str(_get("mpris:artUrl") or ""))
+
+    duration_sec: float | None = None
+    raw_len = _get("mpris:length")
+    if raw_len is not None:
+        try:
+            length_us = float(raw_len)
+            if length_us > 0:
+                duration_sec = length_us / 1_000_000.0
+        except (TypeError, ValueError):
+            duration_sec = None
+
+    return title, artist, album, art_url, duration_sec
+
+
 def select_target_player(
     players: Sequence[PlayerInfo],
     preferred_player: str = "",
@@ -155,6 +225,14 @@ class SystemVolumeController:
 
         return False, None, "None"
 
+    def get_volume(self) -> tuple[float | None, str]:
+        """Read current system audio sink volume as a 0.0..1.0 scalar."""
+        if self._which("wpctl"):
+            return self._read_wpctl_volume(), "PipeWire"
+        if self._which("pactl"):
+            return self._read_pactl_volume(), "PulseAudio"
+        return None, "None"
+
     def _read_wpctl_volume(self) -> float | None:
         try:
             res = self._runner(
@@ -169,6 +247,24 @@ class SystemVolumeController:
             match = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", res.stdout)
             if match:
                 return max(0.0, min(1.0, float(match.group(1))))
+        except Exception:
+            return None
+        return None
+
+    def _read_pactl_volume(self) -> float | None:
+        try:
+            res = self._runner(
+                ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=2.0,
+            )
+            if res.returncode != 0:
+                return None
+            match = re.search(r"(\d+)%", res.stdout)
+            if match:
+                return max(0.0, min(1.0, int(match.group(1)) / 100.0))
         except Exception:
             return None
         return None
@@ -504,6 +600,90 @@ class MprisController:
             volume_backend="MPRIS",
         )
 
+    async def _get_media_status_async(
+        self,
+        preferred_player: str = "",
+        fallback_system: bool = True,
+    ) -> MediaTrackStatus:
+        players: list[PlayerInfo] = []
+        try:
+            players = await self._list_players_async()
+        except Exception as exc:
+            logger.debug("MPRIS listing failed during status poll: %s", exc)
+
+        target = select_target_player(players, preferred_player)
+        title = artist = album = art_url = ""
+        position_sec: float | None = None
+        duration_sec: float | None = None
+        vol_pct: int | None = None
+        vol_backend = ""
+
+        if target is not None:
+            try:
+                raw_meta = await self._get_property(
+                    target.bus_name, MPRIS_PLAYER_IFACE, "Metadata"
+                )
+                title, artist, album, art_url, duration_sec = parse_mpris_metadata(raw_meta)
+            except Exception as exc:
+                logger.debug("Could not read Metadata on %s: %s", target.short_name, exc)
+
+            try:
+                raw_pos = await self._get_property(
+                    target.bus_name, MPRIS_PLAYER_IFACE, "Position"
+                )
+                if raw_pos is not None:
+                    pos_val = float(raw_pos) / 1_000_000.0
+                    if pos_val >= 0.0:
+                        position_sec = pos_val
+            except Exception as exc:
+                logger.debug("Could not read Position on %s: %s", target.short_name, exc)
+
+            if self._volume_writable_cache.get(target.bus_name) is True:
+                try:
+                    raw_vol = float(
+                        await self._get_property(
+                            target.bus_name, MPRIS_PLAYER_IFACE, "Volume"
+                        )
+                    )
+                    if 0.0 <= raw_vol <= 1.5:
+                        vol_pct = max(0, min(100, int(round(raw_vol * 100))))
+                        vol_backend = "MPRIS"
+                except Exception:
+                    pass
+
+        if vol_pct is None and fallback_system:
+            level, backend = self._system_volume.get_volume()
+            if level is not None:
+                vol_pct = max(0, min(100, int(round(level * 100))))
+                vol_backend = backend
+
+        if vol_pct is None and target is not None and self._volume_writable_cache.get(target.bus_name) is not False:
+            try:
+                raw_vol = float(
+                    await self._get_property(
+                        target.bus_name, MPRIS_PLAYER_IFACE, "Volume"
+                    )
+                )
+                if 0.0 <= raw_vol <= 1.5:
+                    vol_pct = max(0, min(100, int(round(raw_vol * 100))))
+                    vol_backend = "MPRIS"
+            except Exception:
+                pass
+
+        return MediaTrackStatus(
+            player_name=target.short_name if target else "",
+            bus_name=target.bus_name if target else "",
+            playback_status=target.playback_status if target else "Stopped",
+            title=title,
+            artist=artist,
+            album=album,
+            art_url=art_url,
+            position_sec=position_sec,
+            duration_sec=duration_sec,
+            volume_percent=vol_pct,
+            volume_backend=vol_backend,
+        )
+
     # ---- Public synchronous thread-safe API ----
 
     def list_players(self) -> list[PlayerInfo]:
@@ -515,6 +695,20 @@ class MprisController:
 
     def get_active_player(self, preferred_player: str = "") -> PlayerInfo | None:
         return select_target_player(self.list_players(), preferred_player)
+
+    def get_media_status(
+        self,
+        preferred_player: str = "",
+        fallback_system: bool = True,
+    ) -> MediaTrackStatus:
+        try:
+            return self._submit(
+                self._get_media_status_async(preferred_player, fallback_system),
+                timeout=2.5,
+            )
+        except Exception as exc:
+            logger.debug("get_media_status failed: %s", exc)
+            return MediaTrackStatus()
 
     def play(self, preferred_player: str = "") -> ActionResult:
         return self._submit(self._invoke_method_async("Play", preferred_player))

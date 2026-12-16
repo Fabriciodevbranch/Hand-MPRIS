@@ -7,8 +7,11 @@ import subprocess
 import pytest
 
 from hand_mpris.mpris import (
+    MediaTrackStatus,
     PlayerInfo,
     SystemVolumeController,
+    parse_mpris_metadata,
+    sanitize_art_url,
     select_target_player,
 )
 
@@ -143,6 +146,109 @@ def test_writable_mpris_player_stays_on_mpris_at_max_bound() -> None:
         assert up_res.volume_backend == "MPRIS"
         assert state["vol"] == 1.0
         assert ctrl._volume_writable_cache[vlc.bus_name] is True
+    finally:
+        ctrl.close()
+
+
+def test_parse_mpris_metadata_and_sanitize_art_url() -> None:
+    class _FakeVariant:
+        def __init__(self, value):
+            self.value = value
+
+    # Rename class to Variant to simulate dbus_next.Variant without D-Bus installed
+    _FakeVariant.__name__ = "Variant"
+
+    raw = {
+        "xesam:title": _FakeVariant("Neon Horizons"),
+        "xesam:artist": _FakeVariant([_FakeVariant("Masty Music"), _FakeVariant("Synth")]),
+        "xesam:album": _FakeVariant("Midnight Drive"),
+        "mpris:artUrl": _FakeVariant("https://example.com/cover.jpg"),
+        "mpris:length": _FakeVariant(230_000_000),
+    }
+    title, artist, album, art_url, duration = parse_mpris_metadata(raw)
+    assert title == "Neon Horizons"
+    assert artist == "Masty Music, Synth"
+    assert album == "Midnight Drive"
+    assert art_url == "https://example.com/cover.jpg"
+    assert duration == pytest.approx(230.0)
+
+    assert sanitize_art_url("file:///tmp/art.png") == "file:///tmp/art.png"
+    assert sanitize_art_url("javascript:alert(1)") == ""
+    assert sanitize_art_url("data:image/png;base64,AAA") == ""
+
+
+def test_system_volume_get_volume_wpctl_and_pactl() -> None:
+    def fake_wpctl(cmd, **_kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="Volume: 0.78\n", stderr="")
+
+    ctrl = SystemVolumeController(
+        runner=fake_wpctl,
+        which=lambda name: "/usr/bin/wpctl" if name == "wpctl" else None,
+    )
+    lvl, backend = ctrl.get_volume()
+    assert backend == "PipeWire"
+    assert lvl == pytest.approx(0.78)
+
+    def fake_pactl(cmd, **_kw):
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="Volume: front-left: 41943 /  64% / -11.63 dB\n", stderr=""
+        )
+
+    ctrl_pa = SystemVolumeController(
+        runner=fake_pactl,
+        which=lambda name: "/usr/bin/pactl" if name == "pactl" else None,
+    )
+    lvl_pa, backend_pa = ctrl_pa.get_volume()
+    assert backend_pa == "PulseAudio"
+    assert lvl_pa == pytest.approx(0.64)
+
+
+def test_mpris_get_media_status_async_combines_metadata_and_volume() -> None:
+    import asyncio
+    from hand_mpris.mpris import MprisController
+
+    def fake_wpctl(cmd, **_kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="Volume: 0.72\n", stderr="")
+
+    sys_vol = SystemVolumeController(
+        runner=fake_wpctl,
+        which=lambda name: "/usr/bin/wpctl" if name == "wpctl" else None,
+    )
+    ctrl = MprisController(system_volume=sys_vol)
+    try:
+        spotify = PlayerInfo("org.mpris.MediaPlayer2.spotify", "Spotify", "Playing")
+
+        async def fake_list():
+            return [spotify]
+
+        async def fake_get(_bus, _iface, prop):
+            if prop == "Metadata":
+                return {
+                    "xesam:title": "Mr. Brightside",
+                    "xesam:artist": ["The Killers"],
+                    "xesam:album": "Hot Fuss",
+                    "mpris:artUrl": "https://i.scdn.co/image/test",
+                    "mpris:length": 222_000_000,
+                }
+            if prop == "Position":
+                return 62_000_000
+            if prop == "Volume":
+                return 0.85
+            raise RuntimeError(prop)
+
+        ctrl._list_players_async = fake_list  # type: ignore[method-assign]
+        ctrl._get_property = fake_get  # type: ignore[method-assign]
+
+        status: MediaTrackStatus = asyncio.run(ctrl._get_media_status_async())
+        assert status.player_name == "Spotify"
+        assert status.playback_status == "Playing"
+        assert status.title == "Mr. Brightside"
+        assert status.artist == "The Killers"
+        assert status.album == "Hot Fuss"
+        assert status.position_sec == pytest.approx(62.0)
+        assert status.duration_sec == pytest.approx(222.0)
+        assert status.volume_percent == 72
+        assert status.volume_backend == "PipeWire"
     finally:
         ctrl.close()
 

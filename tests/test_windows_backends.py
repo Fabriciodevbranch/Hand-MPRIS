@@ -159,3 +159,64 @@ def test_windows_browser_discovery() -> None:
     assert labels[0] == "System Default"
     assert "Google Chrome" in labels
     assert "Microsoft Edge" in labels
+
+
+def test_windows_media_status_and_wasapi_read() -> None:
+    from datetime import timedelta
+
+    class _FakeEndpoint:
+        def GetMasterVolumeLevelScalar(self) -> float:
+            return 0.68
+
+    class _FakePbInfo:
+        playback_status = 4  # Playing
+
+    class _FakeMediaProps:
+        title = "Midnight City"
+        artist = "M83"
+        album_title = "Hurry Up, We're Dreaming"
+        thumbnail = None
+
+    class _FakeTimeline:
+        position = timedelta(seconds=80)
+        end_time = timedelta(seconds=243)
+
+    class _FakeSession:
+        source_app_user_model_id = "SpotifyAB.SpotifyMusic!Spotify"
+
+        def get_playback_info(self):
+            return _FakePbInfo()
+
+        async def try_get_media_properties_async(self):
+            return _FakeMediaProps()
+
+        def get_timeline_properties(self):
+            return _FakeTimeline()
+
+    class _FakeManager:
+        def get_sessions(self):
+            return [_FakeSession()]
+
+    vol = WindowsSystemVolumeController(endpoint_factory=lambda: _FakeEndpoint())
+    lvl, backend = vol.get_volume()
+    assert backend == "Windows WASAPI"
+    assert lvl is not None and abs(lvl - 0.68) < 1e-6
+
+    ctrl = WindowsMediaController(
+        system_volume=vol,
+        session_manager_provider=lambda: _FakeManager(),
+        vk_sender=lambda _vk: False,
+    )
+    try:
+        st = ctrl.get_media_status()
+        assert st.player_name == "Spotify"
+        assert st.playback_status == "Playing"
+        assert st.title == "Midnight City"
+        assert st.artist == "M83"
+        assert st.album == "Hurry Up, We're Dreaming"
+        assert st.position_sec == 80.0
+        assert st.duration_sec == 243.0
+        assert st.volume_percent == 68
+        assert st.volume_backend == "Windows WASAPI"
+    finally:
+        ctrl.close()
