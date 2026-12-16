@@ -7,6 +7,7 @@ Restricts automatic language identification strictly to:
 
 from __future__ import annotations
 
+from hand_mpris.platform_info import trim_process_memory
 import logging
 import os
 import threading
@@ -88,111 +89,255 @@ def select_best_allowed_language(
     return best_lang, best_prob
 
 
-class WhisperAutoSTT:
-    """Thread-safe lazy loader & runner for local CTranslate2 INT8 Whisper models."""
+def _default_model_factory(size: str) -> Any:
+    """Construct a local CPU INT8 faster-whisper model."""
+    from faster_whisper import WhisperModel
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    threads = max(2, min(6, (os.cpu_count() or 4) // 2 + 2))
+    return WhisperModel(
+        size,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=threads,
+    )
+
+
+def _release_model_instance(model: Any) -> None:
+    """Drop references to a WhisperModel and return native CTranslate2 buffers to the OS."""
+    if model is None:
+        return
+    del model
+    trim_process_memory()
+
+
+class WhisperAutoSTT:
+    """Thread-safe lazy loader & runner for local CTranslate2 INT8 Whisper models.
+
+    Guarantees:
+      - Lock ordering: ``_load_lock`` is always acquired before ``_state_lock``.
+      - Only one Whisper model is ever constructed or held in memory at a time:
+        switching model sizes always unloads & collects the previous model before
+        allocating the new one.
+      - Generation tokens prevent stale/cancelled background loads from resurrecting
+        a model after ``unload()`` or clobbering a newer model-size selection.
+    """
+
+    def __init__(
+        self,
+        model_factory: Callable[[str], Any] | None = None,
+    ) -> None:
+        self._state_lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._loader_cond = threading.Condition(self._state_lock)
+        self._loader_thread: threading.Thread | None = None
+        self._pending_load_gen: int = 0
+        self._pending_load_size: str = ""
+        self._pending_on_status: Callable[[str], None] | None = None
+        self._model_factory: Callable[[str], Any] = model_factory or _default_model_factory
         self._model: Any = None
         self._loaded_size: str = ""
+        self._desired_size: str = ""
+        self._generation: int = 0
         self._loading: bool = False
         self._status_text: str = "Not loaded"
 
     @property
     def is_loaded(self) -> bool:
-        with self._lock:
+        with self._state_lock:
             return self._model is not None
 
     @property
     def is_loading(self) -> bool:
-        with self._lock:
+        with self._state_lock:
             return self._loading
 
     @property
     def loaded_model_size(self) -> str:
-        with self._lock:
+        with self._state_lock:
             return self._loaded_size
 
     @property
     def status_text(self) -> str:
-        with self._lock:
+        with self._state_lock:
             return self._status_text
+
+    @staticmethod
+    def _normalize_size(model_size: str) -> str:
+        return model_size if model_size in ("base", "small") else "base"
+
+    def _load_serialized(
+        self,
+        size: str,
+        expected_gen: int | None = None,
+        on_status: Callable[[str], None] | None = None,
+    ) -> Any:
+        """Serialize model teardown + construction under ``_load_lock``."""
+        with self._load_lock:
+            old_model: Any = None
+            with self._state_lock:
+                # Stale preload cancelled by unload() or superseded by a newer model selection
+                if expected_gen is not None and (
+                    expected_gen != self._generation or self._desired_size != size
+                ):
+                    return None
+
+                if self._model is not None and self._loaded_size == size:
+                    self._loading = False
+                    self._status_text = f"Ready ({size} · 8 languages)"
+                    return self._model
+
+                # Unload any previously loaded different model BEFORE constructing the new one
+                if self._model is not None:
+                    old_model = self._model
+                    self._model = None
+                    self._loaded_size = ""
+
+                if expected_gen is None:
+                    self._generation += 1
+                    expected_gen = self._generation
+                    self._desired_size = size
+
+                self._loading = True
+                self._status_text = f"Loading Whisper ({size})…"
+
+            # Release old model memory BEFORE allocating the new model
+            if old_model is not None:
+                _release_model_instance(old_model)
+                old_model = None
+
+            if on_status:
+                on_status(f"Loading Whisper ({size})…")
+
+            try:
+                model = self._model_factory(size)
+            except Exception as exc:
+                with self._state_lock:
+                    if expected_gen == self._generation and self._desired_size == size:
+                        self._loading = False
+                        self._status_text = f"Whisper error: {exc}"
+                if on_status:
+                    on_status(f"Whisper error: {exc}")
+                raise
+
+            # Verify generation is still active before publishing the newly constructed model
+            stale = False
+            with self._state_lock:
+                if expected_gen != self._generation or self._desired_size != size:
+                    stale = True
+                else:
+                    self._model = model
+                    self._loaded_size = size
+                    self._loading = False
+                    self._status_text = f"Ready ({size} · 8 languages)"
+
+            if stale:
+                _release_model_instance(model)
+                return None
+
+            if on_status:
+                on_status(f"Ready ({size} · 8 languages)")
+            return model
 
     def _ensure_model(
         self,
         model_size: str,
         on_status: Callable[[str], None] | None = None,
     ) -> Any:
-        size = model_size if model_size in ("base", "small") else "base"
-        with self._lock:
+        size = self._normalize_size(model_size)
+        with self._state_lock:
             if self._model is not None and self._loaded_size == size:
                 return self._model
-            self._loading = True
-            self._status_text = f"Loading Whisper ({size})…"
 
-        if on_status:
-            on_status(f"Loading Whisper ({size})…")
+        model = self._load_serialized(size, expected_gen=None, on_status=on_status)
+        if model is None:
+            raise RuntimeError("Whisper load cancelled")
+        return model
 
-        try:
-            from faster_whisper import WhisperModel
+    def _ensure_loader_thread_locked(self) -> None:
+        """Start one persistent daemon loader thread so glibc reuses a single malloc arena."""
+        if self._loader_thread is not None and self._loader_thread.is_alive():
+            return
+        self._loader_thread = threading.Thread(
+            target=self._loader_loop,
+            name="hand-mpris-whisper-loader",
+            daemon=True,
+        )
+        self._loader_thread.start()
 
-            threads = max(2, min(6, (os.cpu_count() or 4) // 2 + 2))
-            model = WhisperModel(
-                size,
-                device="cpu",
-                compute_type="int8",
-                cpu_threads=threads,
-            )
-            with self._lock:
-                self._model = model
-                self._loaded_size = size
-                self._loading = False
-                self._status_text = f"Ready ({size} · 8 languages)"
-            if on_status:
-                on_status(f"Ready ({size} · 8 languages)")
-            return model
-        except Exception as exc:
-            with self._lock:
-                self._loading = False
-                self._status_text = f"Whisper error: {exc}"
-            if on_status:
-                on_status(f"Whisper error: {exc}")
-            raise
+    def _loader_loop(self) -> None:
+        while True:
+            with self._state_lock:
+                while self._pending_load_gen == 0:
+                    self._loader_cond.wait()
+                my_gen = self._pending_load_gen
+                size = self._pending_load_size
+                on_status = self._pending_on_status
+                self._pending_load_gen = 0
+                self._pending_load_size = ""
+                self._pending_on_status = None
+            try:
+                self._load_serialized(size, expected_gen=my_gen, on_status=on_status)
+            except Exception as exc:
+                logger.warning("Whisper preload failed: %s", exc)
 
     def preload_async(
         self,
         model_size: str = "base",
         on_status: Callable[[str], None] | None = None,
     ) -> None:
-        """Download (first time only) and load the Whisper model in a background thread."""
-        size = model_size if model_size in ("base", "small") else "base"
-        with self._lock:
-            if self._model is not None and self._loaded_size == size:
+        """Download (first time only) and load the Whisper model on a single persistent worker.
+
+        If a different model size is currently loaded, it is unloaded immediately before
+        the new model begins loading. If a previous load is in-flight for a different size,
+        that load is superseded and discarded upon completion before the new size loads.
+        """
+        size = self._normalize_size(model_size)
+        old_model: Any = None
+        with self._state_lock:
+            if self._model is not None and self._loaded_size == size and self._desired_size == size:
                 if on_status:
                     on_status(self._status_text)
                 return
-            if self._loading:
+            if self._loading and self._desired_size == size:
                 return
 
-        def _worker() -> None:
-            try:
-                self._ensure_model(size, on_status=on_status)
-            except Exception as exc:
-                logger.warning("Whisper preload failed: %s", exc)
+            # Switching model or starting fresh: bump generation and drop previous model immediately
+            self._generation += 1
+            my_gen = self._generation
+            self._desired_size = size
+            if self._model is not None and self._loaded_size != size:
+                old_model = self._model
+                self._model = None
+                self._loaded_size = ""
+            self._loading = True
+            self._status_text = f"Loading Whisper ({size})…"
+            self._pending_load_gen = my_gen
+            self._pending_load_size = size
+            self._pending_on_status = on_status
+            self._ensure_loader_thread_locked()
+            self._loader_cond.notify()
 
-        threading.Thread(
-            target=_worker,
-            name="hand-mpris-whisper-load",
-            daemon=True,
-        ).start()
+        if old_model is not None:
+            _release_model_instance(old_model)
 
     def unload(self) -> None:
-        """Release the loaded Whisper model from RAM when auto-detect is disabled."""
-        with self._lock:
+        """Release the loaded Whisper model from RAM and cancel any in-flight load."""
+        old_model: Any = None
+        with self._state_lock:
+            self._generation += 1
+            self._desired_size = ""
+            self._pending_load_gen = 0
+            self._pending_load_size = ""
+            self._pending_on_status = None
+            old_model = self._model
             self._model = None
             self._loaded_size = ""
             self._loading = False
             self._status_text = "Disabled"
+        if old_model is not None:
+            _release_model_instance(old_model)
+        else:
+            trim_process_memory()
 
     def transcribe_auto(
         self,

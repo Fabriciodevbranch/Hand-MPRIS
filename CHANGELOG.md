@@ -2,6 +2,17 @@
 
 All notable changes to **Hand MPRIS** are documented in this file.
 
+## [1.1.1] - 2026-12-16
+### Security
+- **Always-On MediaPipe SHA-256 Verification**: `HandTracker` now enforces SHA-256 verification via `resources.py` on **every** initialization (both cached and newly downloaded `hand_landmarker.task` files) instead of only when the file is missing, bringing runtime loading into full compliance with `SECURITY.md`.
+### Fixed
+- **Whisper Lifecycle & Concurrency Races**:
+  - Unloads local Whisper immediately whenever the tracking service is turned off (`stop()`, worker exit, or config updates while stopped).
+  - Serialized model loading with generation tokens so `unload()` cancels/discards stale in-flight preloads, model switches (`base` ↔ `small`) drop and garbage-collect the previous model **before** allocating the new one (never keeping both in RAM), and duplicate/concurrent loads reuse a single model instance.
+- **Memory Growth Across Service ON/OFF Cycles**:
+  - Reuses a single persistent daemon vision worker thread + lazily initialized `HandTracker` (closing only on app `shutdown()`, while still releasing the webcam immediately on `stop()`), preventing MediaPipe LiteRT/XNNPACK teardown leaks and Linux glibc per-thread malloc arena proliferation.
+  - Reuses a single persistent daemon loader thread in `WhisperAutoSTT`, clears Qt preview buffers / `QPixmapCache` on stop, and trims freed native allocator arenas (`malloc_trim(0)` on Linux / `EmptyWorkingSet` on Windows).
+
 ## [1.1.0] - 2026-12-16
 ### Added
 - **Widescreen Multi-Tab Dashboard UI**: Redesigned PySide6 interface with a top live telemetry bar (`Webcam`, `MPRIS / Mode`, `Voice`, `FPS`, global Service switch), left icon+label navigation rail (`Home`, `Gestures`, `Air-Mouse`, `Picture`, `Voice`, `Themes`, `Settings`, `About`), mode-aware live gesture activity meters, auto-scrolling timestamped Action Log, and CPU/RAM telemetry strip.

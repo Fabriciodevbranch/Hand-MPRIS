@@ -98,7 +98,7 @@ flowchart LR
     Intent -.->|"Solo Voice Media"| Media
     FSM -->|"1-Finger Voice / 2-Finger FILO Close"| Voice
     Media -.->|"Spotify Web Connect"| Tab
-    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.1.0)\nFILO Tabs & open.spotify.com"]
+    Tab <-->|"Long-Poll / Ack (127.0.0.1:38471)"| Ext["browser_extension/ (MV3 v1.1.1)\nFILO Tabs & open.spotify.com"]
 ```
 
 ---
@@ -124,7 +124,7 @@ Hand-MPRIS/
 ├── browser_extension/               # Source copy of Manifest V3 companion extension
 ├── src/
 │   └── hand_mpris/
-│       ├── __init__.py              # Package version (__version__ = "1.1.0")
+│       ├── __init__.py              # Package version (__version__ = "1.1.1")
 │       ├── main.py                  # CLI & GUI entry point
 │       ├── resources.py             # Bundled wheel asset lookup & auto-download model
 │       ├── platform_info.py         # OS detection (Linux distro/session, Windows 10/11)

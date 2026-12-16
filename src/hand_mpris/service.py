@@ -27,6 +27,7 @@ from hand_mpris.picture_mode import (
     PictureSnapshot,
     save_picture,
 )
+from hand_mpris.platform_info import trim_process_memory
 from hand_mpris.tracker import HandFrame, HandTracker
 from hand_mpris.voice_search import VoiceSearchController, VoiceSearchResult
 
@@ -72,8 +73,15 @@ class GestureService:
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._run_event = threading.Event()
+        self._session_done = threading.Event()
+        self._session_done.set()
+        self._shutdown_event = threading.Event()
         self._reopen_camera_event = threading.Event()
         self._thread: threading.Thread | None = None
+        self._active: bool = False
+        self._tracker_lock = threading.Lock()
+        self._tracker: HandTracker | None = None
 
         self._recognizer = GestureRecognizer(self._config)
         self._mouse_tracker = MouseGestureTracker(self._config)
@@ -86,7 +94,7 @@ class GestureService:
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._thread is not None and self._thread.is_alive()
+            return self._active
 
     @property
     def is_listening(self) -> bool:
@@ -149,9 +157,10 @@ class GestureService:
                 if new_cfg.app_mode != "mouse":
                     close_mouse = True
 
+            service_running = self._active and not self._stop_event.is_set()
             if new_cfg.app_mode == "mpris" and new_cfg.experimental_voice_search:
                 self._voice.start_bridge()
-                if new_cfg.voice_auto_language:
+                if service_running and new_cfg.voice_auto_language:
                     self._voice.preload_whisper(new_cfg.voice_whisper_model)
                 else:
                     self._voice.unload_whisper()
@@ -160,7 +169,7 @@ class GestureService:
                     self._voice.cancel()
                 self._voice.unload_whisper()
 
-            if cam_changed and self._thread is not None and self._thread.is_alive():
+            if cam_changed and service_running:
                 self._reopen_camera_event.set()
 
         if close_mouse:
@@ -168,8 +177,9 @@ class GestureService:
 
     def start(self) -> None:
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
+            if self._active:
                 return
+            self._active = True
             self._voice.start_bridge()
             if (
                 self._config.app_mode == "mpris"
@@ -178,36 +188,56 @@ class GestureService:
             ):
                 self._voice.preload_whisper(self._config.voice_whisper_model)
             self._stop_event.clear()
+            self._shutdown_event.clear()
+            self._session_done.clear()
             self._reopen_camera_event.clear()
             self._recognizer.reset()
             self._mouse_tracker.reset()
             self._picture.reset()
-            self._thread = threading.Thread(
-                target=self._run_worker,
-                name="hand-mpris-vision",
-                daemon=True,
-            )
-            self._thread.start()
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._worker_loop,
+                    name="hand-mpris-vision",
+                    daemon=True,
+                )
+                self._thread.start()
+            self._run_event.set()
 
     def stop(self) -> None:
         with self._lock:
-            thread = self._thread
+            was_active = self._active
             mode = self._config.app_mode
+            self._active = False
             self._stop_event.set()
+            self._run_event.clear()
         self._voice.cancel()
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=3.0)
+        self._voice.unload_whisper()
+        if was_active:
+            self._session_done.wait(timeout=3.0)
         self._mouse_input.close()
-        with self._lock:
-            self._thread = None
+        trim_process_memory()
         self._emit_status(ServiceStatus(running=False, state="Stopped", app_mode=mode))
 
     def shutdown(self) -> None:
-        """Stop tracking and shut down the browser tab bridge, virtual mouse & Whisper."""
+        """Stop tracking and shut down the persistent worker, tracker, bridge, mouse & Whisper."""
         self.stop()
+        with self._lock:
+            self._shutdown_event.set()
+            self._run_event.set()
+            thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+        with self._lock:
+            self._thread = None
+        with self._tracker_lock:
+            tracker = self._tracker
+            self._tracker = None
+        if tracker is not None:
+            tracker.close()
         self._mouse_input.close()
         self._voice.stop_bridge()
         self._voice.unload_whisper()
+        trim_process_memory()
 
     def set_enabled(self, enabled: bool) -> None:
         if enabled:
@@ -396,15 +426,35 @@ class GestureService:
         cam.open()
         return cam
 
+    def _get_or_create_tracker(self) -> HandTracker:
+        """Return a persistent HandTracker instance so LiteRT/XNNPACK isn't leaked on restarts."""
+        with self._tracker_lock:
+            if self._tracker is None:
+                self._tracker = HandTracker()
+            return self._tracker
+
+    def _worker_loop(self) -> None:
+        """Persistent daemon worker reusing one OS thread & glibc arena across start/stop cycles."""
+        while not self._shutdown_event.is_set():
+            self._run_event.wait()
+            if self._shutdown_event.is_set():
+                break
+            try:
+                self._run_worker()
+            finally:
+                with self._lock:
+                    self._active = False
+                    self._run_event.clear()
+                self._session_done.set()
+
     def _run_worker(self) -> None:
         with self._lock:
             init_mode = self._config.app_mode
         self._emit_status(ServiceStatus(running=True, state="Starting", app_mode=init_mode))
-        tracker: HandTracker | None = None
         camera: CameraCapture | None = None
 
         try:
-            tracker = HandTracker()
+            tracker = self._get_or_create_tracker()
             camera = self._open_camera_from_config()
             active_cam = camera.active_device_path
             active_fmt = camera.active_pixel_format
@@ -605,11 +655,12 @@ class GestureService:
             )
         finally:
             self._voice.cancel()
+            self._voice.unload_whisper()
             self._mouse_input.close()
             if camera is not None:
                 camera.release()
-            if tracker is not None:
-                tracker.close()
+                camera = None
+            trim_process_memory()
             if self._stop_event.is_set():
                 with self._lock:
                     end_mode = self._config.app_mode

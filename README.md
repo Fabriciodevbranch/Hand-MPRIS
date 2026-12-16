@@ -4,7 +4,7 @@
 
 ### Control your computer without touching it.
 
-**v1.1.0 · Open source · Linux & Windows · Privacy-first & Accessible** *(macOS planned)*
+**v1.1.1 · Open source · Linux & Windows · Privacy-first & Accessible** *(macOS planned)*
 
 [![CI](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml/badge.svg)](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Fabriciodevbranch/Hand-MPRIS?color=7E57C2)](https://github.com/Fabriciodevbranch/Hand-MPRIS/releases)
@@ -102,7 +102,7 @@ See **[SECURITY.md](SECURITY.md)** for the pinned SHA-256 hash and browser bridg
 ## Features & Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.1.0 — Multi-tab widescreen dashboard across Lavender, Olive &amp; Soft Purple, Twilight Dark (Dual-Hand Air-Mouse Scroll), and the 5-Theme Gallery" width="100%" />
+  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.1.1 — Multi-tab widescreen dashboard across Lavender, Olive &amp; Soft Purple, Twilight Dark (Dual-Hand Air-Mouse Scroll), and the 5-Theme Gallery" width="100%" />
 </p>
 
 - **Widescreen Multi-Tab Dashboard**: Dedicated sidebar views for **Home**, **Gestures**, **Air-Mouse**, **Picture**, **Voice**, **Themes**, **Settings**, and **About**, complete with live top status pills (`Webcam`, `MPRIS / Mode`, `Voice`, `FPS`), live gesture meters, an auto-scrolling timestamped action log, and CPU/RAM telemetry.

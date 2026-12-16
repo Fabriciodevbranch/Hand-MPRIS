@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap, QTextCursor
+from PySide6.QtGui import QCloseEvent, QIcon, QImage, QPixmap, QPixmapCache, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -2098,7 +2098,12 @@ class HandMprisWindow(QMainWindow):
             )
 
         if self._config.experimental_voice_search and self._config.voice_auto_language:
-            self._whisper_model_row.set_subtitle(f"Status: {self._service.whisper_status}")
+            if not self._service.is_running:
+                self._whisper_model_row.set_subtitle(
+                    "Unloaded (service stopped — loads automatically when service starts)"
+                )
+            else:
+                self._whisper_model_row.set_subtitle(f"Status: {self._service.whisper_status}")
         else:
             self._whisper_model_row.set_subtitle(
                 "Choose speed (base) or higher multilingual accuracy (small)"
@@ -2402,7 +2407,11 @@ class HandMprisWindow(QMainWindow):
         self._preview_label.setPixmap(pix)
 
     def _reset_preview_placeholder(self) -> None:
+        with self._frame_lock:
+            self._pending_rgb = None
+            self._frame_scheduled = False
         self._preview_label.setPixmap(QPixmap())
+        QPixmapCache.clear()
         self._preview_label.setText(
             "Enable the Service switch in the top bar to start live hand tracking"
         )
