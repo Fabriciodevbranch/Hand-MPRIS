@@ -4,7 +4,7 @@
 
 ### Control your computer without touching it.
 
-**Open source · Linux & Windows · Privacy-first & Accessible** *(macOS planned)*
+**v1.1.0 · Open source · Linux & Windows · Privacy-first & Accessible** *(macOS planned)*
 
 [![CI](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml/badge.svg)](https://github.com/Fabriciodevbranch/Hand-MPRIS/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Fabriciodevbranch/Hand-MPRIS?color=7E57C2)](https://github.com/Fabriciodevbranch/Hand-MPRIS/releases)
@@ -13,7 +13,7 @@
 
 <br />
 
-<img src="docs/screenshots/demo.gif" alt="Hand MPRIS demonstration: hand pose pause, circular volume dial, 1-finger voice assistant, and virtual mouse pinch click" width="760" />
+<img src="docs/screenshots/demo.gif" alt="Hand MPRIS demonstration: widescreen dashboard, live Audio & Media Status card, circular volume dial, 1-finger voice assistant, dual-hand virtual mouse X/Y scroll, and 5 switchable themes" width="800" />
 
 </div>
 
@@ -21,9 +21,9 @@
 
 ### What You Can Do With a Wave of Your Hand
 
-- **Gesture control** — Close your hand to pause, open to play, slide left/right to skip tracks, and move up/down (or draw circles with your index finger) to adjust volume on Spotify, Chrome, Edge, Firefox, VLC, and more — including **Spotify Web Connect** sessions.
+- **Gesture control & live media status** — Close your hand to pause, open to play, slide left/right to skip tracks, and move up/down (or draw circles with your index finger) to adjust volume on Spotify, Chrome, Edge, Firefox, VLC, and **Spotify Web Connect**. See what's playing right inside the app's **Audio & Media Status** card with album art, progress bar, clickable controls, and a glowing circular volume gauge.
 - **Voice commands** — Raise 1 finger to speak naturally in **8 languages** (Portuguese, English, Spanish, German, French, Japanese, Chinese, Russian) with offline local Whisper auto-detection. Play artists on YouTube Music, open YouTube videos or any website, search Google, or control playback — then raise **2 fingers** to close only the tabs Hand MPRIS opened.
-- **Virtual mouse & photo timer** *(opt-in Experimental Modes)* — Switch the entire app into a smooth hands-free **Virtual Mouse** (Thumb + Index circle = Left Click / Drag, Thumb + Middle = Right Click) or a **Picture Capture Timer** (Open → Closed hand starts a hands-free countdown and saves clean photos by date into your Pictures folder).
+- **Dual-hand virtual mouse & photo timer** *(opt-in Experimental Modes)* — Pick **Right or Left primary hand** for smooth virtual mouse control (Thumb + Index circle = Left Click / Drag, Thumb + Middle = Right Click) and **pinch Thumb + Index on your secondary hand** to turn your primary hand into a smooth **2D X & Y scroll wheel**. Or switch to **Picture Capture Mode** for a hands-free photo countdown saved by date into your Pictures folder.
 
 ---
 
@@ -34,7 +34,7 @@ An app that uses your **webcam, microphone, and system input** should earn your 
 - **100% Local Vision & Zero Telemetry** — Every webcam frame is processed strictly in memory on your PC via MediaPipe. No images, video, analytics, or crash telemetry ever leave your machine. Flip the master switch off and your camera hardware releases immediately (camera LED turns off).
 - **Offline Voice Recognition** — Enable **Auto-Detect Language (Local Whisper)** to transcribe speech in 8 languages completely offline on your CPU — no cloud AI account or API key required.
 - **Hardened Localhost Browser Bridge** — The optional companion extension talks strictly to `127.0.0.1:38471` with DNS-rebinding `Host` checks, extension-only `Origin` validation (no wildcard `*` CORS), strict `http(s)` URL checks, and tracked-only tab closing (your own tabs are never touched).
-- **Accessible & Hands-Free Comfort** — Designed for touchless control from a desk, kitchen, couch, or assistive workflow: gentle gestures, hands-free virtual mouse, voice playback control, configurable sensitivity/debounce, and 4 eye-friendly themes (including Dark mode).
+- **Accessible & Hands-Free Comfort** — Designed for touchless control from a desk, kitchen, couch, or assistive workflow: gentle gestures, left- or right-handed dual-hand virtual mouse with X/Y scroll, voice playback control, configurable sensitivity/debounce, and **5 eye-friendly themes** (including Olive & Soft Purple and Twilight Dark).
 
 ---
 
@@ -102,12 +102,15 @@ See **[SECURITY.md](SECURITY.md)** for the pinned SHA-256 hash and browser bridg
 ## Features & Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.0.1 — Lavender, Soft Pink &amp; White, Cozy Blue (Mouse Mode), and Twilight Dark (Picture Mode)" width="100%" />
+  <img src="docs/screenshots/themes_showcase.png" alt="Hand MPRIS v1.1.0 — Multi-tab widescreen dashboard across Lavender, Olive &amp; Soft Purple, Twilight Dark (Dual-Hand Air-Mouse Scroll), and the 5-Theme Gallery" width="100%" />
 </p>
 
-- **4 Live-Switchable Themes**: **Lavender** (default), **Soft Pink & White**, **Cozy Blue**, and **Twilight Dark** — powered by a unified **PySide6 (Qt 6)** interface that looks identical on Linux and Windows.
-- **Dynamic Mode UI**: Switching to Mouse Mode or Picture Mode reshapes the window to show only the controls that matter, with a one-click **Return to MPRIS** banner.
-- **Bundled Browser Extension**: Click **Voice Assistant → Extension Folder** inside the app to load the included Chrome/Edge/Firefox extension for background tab closing and **Spotify Web Connect** playback control.
+- **Widescreen Multi-Tab Dashboard**: Dedicated sidebar views for **Home**, **Gestures**, **Air-Mouse**, **Picture**, **Voice**, **Themes**, **Settings**, and **About**, complete with live top status pills (`Webcam`, `MPRIS / Mode`, `Voice`, `FPS`), live gesture meters, an auto-scrolling timestamped action log, and CPU/RAM telemetry.
+- **Live Audio & Media Status Card**: Displays Now Playing artwork, track title & artist, clickable Previous / Play-Pause / Next controls, playback progress, and a circular volume ring synced with MPRIS2, PipeWire/PulseAudio, and Windows GSMTC/WASAPI.
+- **5 Live-Switchable Themes**: **Lavender** (default), **Soft Pink & White**, **Cozy Blue**, **Olive & Soft Purple**, and **Twilight Dark** — powered by a unified **PySide6 (Qt 6)** interface that looks identical on Linux and Windows.
+- **Smart FPS-First Camera Negotiation**: Pick **Auto**, **MJPEG**, or **YUYV** (Linux V4L2) / **YUY2** (Windows DirectShow) right next to Resolution — `Auto` negotiates directly with your webcam driver, preferring MJPEG whenever uncompressed YUV limits resolution or frame rate.
+- **Dual-Hand Mouse Scrolling**: Choose **Right** or **Left** primary hand in Air-Mouse settings, then hold a **Thumb + Index pinch on your secondary hand** to scroll smoothly on both X and Y axes with your primary hand.
+- **Bundled Browser Extension**: Click **Voice → Extension Folder** inside the app to load the included Chrome/Edge/Firefox extension for background tab closing and **Spotify Web Connect** playback control.
 
 ---
 

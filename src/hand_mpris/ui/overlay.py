@@ -25,22 +25,23 @@ _COLOR_PALM = (255, 235, 245)         # Bright lavender-white ring
 _COLOR_GUARD = (180, 140, 210)        # Bottom-edge guard line
 _COLOR_LEFT_PINCH = (210, 110, 255)   # Vibrant violet-orchid for Left Click
 _COLOR_RIGHT_PINCH = (145, 70, 245)   # Deep magenta-rose for Right Click
+_COLOR_SCROLL_PINCH = (245, 200, 65)  # Bright cyan-teal (BGR) for Secondary Scroll Pinch
 _FINGERTIP_IDS = {4, 8, 12, 16, 20}
 
 AnySnapshot = Union[GestureSnapshot, MouseSnapshot, PictureSnapshot]
 
 
-def _draw_hand_skeleton(
+def _draw_landmarks_skeleton(
     canvas: np.ndarray,
-    hand_frame: HandFrame,
+    landmarks: tuple[tuple[float, float, float], ...] | None,
     is_closed: bool = False,
     skeleton_color: tuple[int, int, int] = _COLOR_SKELETON,
     joint_color: tuple[int, int, int] = _COLOR_JOINT,
 ) -> list[tuple[int, int]] | None:
-    if hand_frame.landmarks is None:
+    if landmarks is None or len(landmarks) < 21:
         return None
     h, w = canvas.shape[:2]
-    pts_px = [(int(x * w), int(y * h)) for x, y, _ in hand_frame.landmarks]
+    pts_px = [(int(x * w), int(y * h)) for x, y, _ in landmarks]
     for a, b in HAND_CONNECTIONS:
         cv2.line(canvas, pts_px[a], pts_px[b], skeleton_color, 2, cv2.LINE_AA)
 
@@ -52,25 +53,92 @@ def _draw_hand_skeleton(
     return pts_px
 
 
+def _draw_hand_skeleton(
+    canvas: np.ndarray,
+    hand_frame: HandFrame,
+    is_closed: bool = False,
+    skeleton_color: tuple[int, int, int] = _COLOR_SKELETON,
+    joint_color: tuple[int, int, int] = _COLOR_JOINT,
+) -> list[tuple[int, int]] | None:
+    return _draw_landmarks_skeleton(
+        canvas,
+        hand_frame.landmarks,
+        is_closed=is_closed,
+        skeleton_color=skeleton_color,
+        joint_color=joint_color,
+    )
+
+
+def _draw_hud_pill(
+    canvas: np.ndarray,
+    text: str,
+    x: int,
+    y: int,
+    badge_bgr: tuple[int, int, int] = (52, 34, 72),
+    border_bgr: tuple[int, int, int] = (205, 165, 225),
+    alpha: float = 0.72,
+) -> None:
+    """Draw a sleek translucent rounded-feel HUD badge pill."""
+    if not text:
+        return
+    # OpenCV Hershey fonts only support ASCII; replace common Unicode symbols cleanly
+    ascii_text = (
+        text.replace("→", "->")
+        .replace("−", "-")
+        .replace("…", "...")
+        .replace("•", "|")
+    )
+    h, w = canvas.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.50
+    thickness = 1
+    clipped = ascii_text[:64]
+    (tw, th), baseline = cv2.getTextSize(clipped, font, scale, thickness)
+    pad_x, pad_y = 12, 8
+    x1 = max(8, x)
+    y1 = max(8, y)
+    x2 = min(w - 8, x1 + tw + pad_x * 2)
+    y2 = min(h - 8, y1 + th + pad_y * 2)
+    if x2 <= x1 + 4 or y2 <= y1 + 4:
+        return
+
+    overlay = canvas.copy()
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), badge_bgr, -1)
+    cv2.addWeighted(overlay, alpha, canvas, 1.0 - alpha, 0, canvas)
+    cv2.rectangle(canvas, (x1, y1), (x2, y2), border_bgr, 1, cv2.LINE_AA)
+    cv2.putText(
+        canvas,
+        clipped,
+        (x1 + pad_x, y2 - pad_y - baseline // 2 + 1),
+        font,
+        scale,
+        (252, 248, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
+
+
+def _format_hand_hud(hand_frame: HandFrame, active_label: str) -> str:
+    """Format bottom HUD caption mirroring the mockup: Hand • Confidence • Active Gesture."""
+    if hand_frame.landmarks is None:
+        return f"Hand: None  |  Active: {active_label.upper()}"
+    side = hand_frame.handedness or "Detected"
+    conf_pct = int(round(max(0.0, min(1.0, hand_frame.confidence)) * 100))
+    if conf_pct > 0:
+        return f"Hand: {side}  |  Confidence: {conf_pct}%  |  Active: {active_label.upper()}"
+    return f"Hand: {side}  |  Active: {active_label.upper()}"
+
+
 def _draw_bottom_caption(
     canvas: np.ndarray,
     text: str,
     badge_bgr: tuple[int, int, int] = (78, 48, 112),
+    border_bgr: tuple[int, int, int] = (205, 165, 225),
 ) -> None:
     if not text:
         return
-    h, w = canvas.shape[:2]
-    cv2.rectangle(canvas, (12, h - 42), (min(w - 12, 460), h - 12), badge_bgr, -1)
-    cv2.putText(
-        canvas,
-        text[:52],
-        (20, h - 22),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.52,
-        (255, 250, 255),
-        1,
-        cv2.LINE_AA,
-    )
+    h, _w = canvas.shape[:2]
+    _draw_hud_pill(canvas, text[:56], 12, h - 78, badge_bgr, border_bgr, alpha=0.80)
 
 
 def render_preview_overlay(
@@ -84,8 +152,12 @@ def render_preview_overlay(
     mouse_tracking_mode: str = "relative",
     mouse_active_margin: float = 0.15,
     theme_key: str = "lavender",
+    show_overlay: bool = True,
 ) -> np.ndarray:
     """Return an RGB frame with mode- and theme-appropriate tracking overlays."""
+    if not show_overlay:
+        return cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
+
     canvas = bgr_frame.copy()
     h, w = canvas.shape[:2]
     theme = get_theme(theme_key)
@@ -158,36 +230,23 @@ def render_preview_overlay(
         cx, cy = int(snapshot.palm_center[0] * w), int(snapshot.palm_center[1] * h)
         cv2.circle(canvas, (cx, cy), 9, _COLOR_PALM, 2, cv2.LINE_AA)
 
-    # Top-left pose badge
-    pose_label = f"Hand: {snapshot.pose.value}"
-    cv2.rectangle(canvas, (12, 12), (240, 42), badge_bgr, -1)
-    cv2.putText(
-        canvas,
-        pose_label,
-        (22, 32),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.54,
-        (248, 240, 255),
-        1,
-        cv2.LINE_AA,
-    )
+    # Bottom-left translucent HUD pill (mirrors mockup)
+    hud_text = _format_hand_hud(hand_frame, snapshot.pose.value)
+    _draw_hud_pill(canvas, hud_text, 12, h - 40, badge_bgr, skel_bgr, alpha=0.76)
 
     # Top-right microphone recording indicator when voice capture is active
     if is_listening:
-        cv2.rectangle(canvas, (w - 190, 12), (w - 12, 42), (98, 28, 178), -1)
-        cv2.circle(canvas, (w - 172, 27), 6, (120, 100, 255), -1, cv2.LINE_AA)
-        cv2.putText(
+        _draw_hud_pill(
             canvas,
             "MIC LISTENING",
-            (w - 158, 32),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.52,
-            (255, 245, 255),
-            1,
-            cv2.LINE_AA,
+            w - 165,
+            12,
+            (98, 28, 178),
+            (210, 150, 255),
+            alpha=0.86,
         )
 
-    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr, skel_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
 
@@ -219,12 +278,31 @@ def _render_mouse_overlay(
             thickness = max(1, int(1 + 3 * (i / len(pts))))
             cv2.line(canvas, pts[i - 1], pts[i], trail_bgr, thickness, cv2.LINE_AA)
 
-    pts_px = _draw_hand_skeleton(
-        canvas, hand_frame, is_closed=False, skeleton_color=skel_bgr, joint_color=joint_bgr
+    # Draw primary hand skeleton (or fallback to hand_frame.landmarks)
+    primary_lm = snapshot.primary_landmarks if snapshot.primary_landmarks is not None else hand_frame.landmarks
+    pts_px = _draw_landmarks_skeleton(
+        canvas, primary_lm, is_closed=False, skeleton_color=skel_bgr, joint_color=joint_bgr
     )
 
-    # Highlight pinch circles (Thumb+Index = Left, Thumb+Middle = Right)
-    if pts_px is not None:
+    # Draw secondary hand skeleton & highlight its scroll-modifier pinch when visible
+    if snapshot.secondary_landmarks is not None:
+        sec_pts = _draw_landmarks_skeleton(
+            canvas,
+            snapshot.secondary_landmarks,
+            is_closed=False,
+            skeleton_color=_COLOR_SCROLL_PINCH if snapshot.secondary_pinching else skel_bgr,
+            joint_color=_COLOR_SCROLL_PINCH if snapshot.secondary_pinching else joint_bgr,
+        )
+        if sec_pts is not None and snapshot.secondary_pinching:
+            s_thumb = sec_pts[4]
+            s_index = sec_pts[8]
+            smx = (s_thumb[0] + s_index[0]) // 2
+            smy = (s_thumb[1] + s_index[1]) // 2
+            cv2.line(canvas, s_thumb, s_index, _COLOR_SCROLL_PINCH, 3, cv2.LINE_AA)
+            cv2.circle(canvas, (smx, smy), 18, _COLOR_SCROLL_PINCH, 3, cv2.LINE_AA)
+
+    # Highlight primary pinch circles (Thumb+Index = Left, Thumb+Middle = Right)
+    if pts_px is not None and not snapshot.scroll_mode:
         thumb = pts_px[4]
         index = pts_px[8]
         middle = pts_px[12]
@@ -239,33 +317,27 @@ def _render_mouse_overlay(
             cv2.line(canvas, thumb, middle, _COLOR_RIGHT_PINCH, 3, cv2.LINE_AA)
             cv2.circle(canvas, (mx, my), 18, _COLOR_RIGHT_PINCH, 3, cv2.LINE_AA)
 
-    # Draw stable cursor reticle
+    # Draw stable cursor / scroll reticle
     if snapshot.pointer_norm is not None:
         px = int(snapshot.pointer_norm[0] * w)
         py = int(snapshot.pointer_norm[1] * h)
         ring_color = (
-            _COLOR_LEFT_PINCH
-            if snapshot.left_pinching
-            else (_COLOR_RIGHT_PINCH if snapshot.right_pinching else _COLOR_PALM)
+            _COLOR_SCROLL_PINCH
+            if snapshot.scroll_mode
+            else (
+                _COLOR_LEFT_PINCH
+                if snapshot.left_pinching
+                else (_COLOR_RIGHT_PINCH if snapshot.right_pinching else _COLOR_PALM)
+            )
         )
         cv2.circle(canvas, (px, py), 10, ring_color, 2, cv2.LINE_AA)
         cv2.circle(canvas, (px, py), 3, ring_color, -1, cv2.LINE_AA)
 
-    # Top-left mode badge
-    badge_text = f"Mouse: {snapshot.pose_label}"
-    cv2.rectangle(canvas, (12, 12), (255, 42), badge_bgr, -1)
-    cv2.putText(
-        canvas,
-        badge_text,
-        (22, 32),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.54,
-        (248, 240, 255),
-        1,
-        cv2.LINE_AA,
-    )
+    # Bottom-left HUD pill
+    hud_text = _format_hand_hud(hand_frame, f"Mouse: {snapshot.pose_label}")
+    _draw_hud_pill(canvas, hud_text, 12, h - 40, badge_bgr, skel_bgr, alpha=0.76)
 
-    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr, skel_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
 
@@ -339,23 +411,21 @@ def _render_picture_overlay(
         alpha = min(0.85, snapshot.flash_alpha * 0.85)
         cv2.addWeighted(flash, alpha, canvas, 1.0 - alpha, 0, canvas)
 
-    # Top-left badge
+    # Bottom-left HUD pill
     badge_text = (
-        f"Snap in {max(1, int(math.ceil(snapshot.remaining_sec)))}s..."
+        f"Snap in {max(1, int(math.ceil(snapshot.remaining_sec)))}s"
         if snapshot.counting_down
         else f"Picture: {snapshot.pose.value}"
     )
-    cv2.rectangle(canvas, (12, 12), (240, 42), badge_bgr, -1)
-    cv2.putText(
+    _draw_hud_pill(
         canvas,
-        badge_text,
-        (22, 32),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.54,
-        (248, 240, 255),
-        1,
-        cv2.LINE_AA,
+        _format_hand_hud(hand_frame, badge_text),
+        12,
+        h - 40,
+        badge_bgr,
+        skel_bgr,
+        alpha=0.76,
     )
 
-    _draw_bottom_caption(canvas, last_action_text, badge_bgr)
+    _draw_bottom_caption(canvas, last_action_text, badge_bgr, skel_bgr)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)

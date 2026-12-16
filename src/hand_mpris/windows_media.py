@@ -11,7 +11,12 @@ import logging
 import threading
 from typing import Any, Callable
 
-from hand_mpris.mpris import ActionResult, PlayerInfo, select_target_player
+from hand_mpris.mpris import (
+    ActionResult,
+    MediaTrackStatus,
+    PlayerInfo,
+    select_target_player,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +127,17 @@ class WindowsSystemVolumeController:
         except Exception as exc:
             logger.debug("pycaw WASAPI endpoint unavailable: %s", exc)
             return None
+
+    def get_volume(self) -> tuple[float | None, str]:
+        """Read current Windows master volume as a 0.0..1.0 scalar."""
+        endpoint = self._get_endpoint()
+        if endpoint is not None:
+            try:
+                level = float(endpoint.GetMasterVolumeLevelScalar())
+                return max(0.0, min(1.0, level)), "Windows WASAPI"
+            except Exception as exc:
+                logger.debug("WASAPI get_volume failed: %s", exc)
+        return None, self.backend_name
 
     def adjust_volume(self, delta_percent: int) -> tuple[bool, float | None, str]:
         """Adjust Windows master volume by delta_percent (+/-)."""
@@ -261,6 +277,92 @@ class WindowsMediaController:
             )
         return ActionResult(False, action, "", "No active Windows media session")
 
+    async def _get_media_status_async(
+        self,
+        preferred_player: str = "",
+        fallback_system: bool = True,
+    ) -> MediaTrackStatus:
+        sessions = await self._get_sessions()
+        infos = [info for info, _ in sessions]
+        target_info = select_target_player(infos, preferred_player)
+
+        title = artist = album = ""
+        art_bytes: bytes | None = None
+        position_sec: float | None = None
+        duration_sec: float | None = None
+
+        if target_info is not None:
+            target_sess = next(
+                (sess for info, sess in sessions if info.bus_name == target_info.bus_name),
+                None,
+            )
+            if target_sess is not None:
+                try:
+                    fn = getattr(target_sess, "try_get_media_properties_async", None)
+                    if fn is not None:
+                        props = await fn()
+                        if props is not None:
+                            title = str(getattr(props, "title", "") or "").strip()
+                            artist = str(getattr(props, "artist", "") or "").strip()
+                            album = str(getattr(props, "album_title", "") or "").strip()
+                            thumb = getattr(props, "thumbnail", None)
+                            if thumb is not None and hasattr(thumb, "open_read_async"):
+                                try:
+                                    stream = await thumb.open_read_async()
+                                    size = int(getattr(stream, "size", 0) or 0)
+                                    if 0 < size <= 2_000_000:
+                                        from winrt.windows.storage.streams import DataReader
+
+                                        reader = DataReader(stream)
+                                        await reader.load_async(size)
+                                        buf = bytearray(size)
+                                        reader.read_bytes(buf)
+                                        art_bytes = bytes(buf)
+                                except Exception:
+                                    art_bytes = None
+                except Exception as exc:
+                    logger.debug("GSMTC media properties failed: %s", exc)
+
+                try:
+                    tl_fn = getattr(target_sess, "get_timeline_properties", None)
+                    if tl_fn is not None:
+                        tl = tl_fn()
+                        if tl is not None:
+                            pos = getattr(tl, "position", None)
+                            end = getattr(tl, "end_time", None)
+                            if pos is not None and hasattr(pos, "total_seconds"):
+                                p_sec = float(pos.total_seconds())
+                                if p_sec >= 0.0:
+                                    position_sec = p_sec
+                            if end is not None and hasattr(end, "total_seconds"):
+                                e_sec = float(end.total_seconds())
+                                if e_sec > 0.0:
+                                    duration_sec = e_sec
+                except Exception as exc:
+                    logger.debug("GSMTC timeline properties failed: %s", exc)
+
+        vol_pct: int | None = None
+        vol_backend = ""
+        if fallback_system:
+            level, backend = self._system_volume.get_volume()
+            if level is not None:
+                vol_pct = max(0, min(100, int(round(level * 100))))
+                vol_backend = backend
+
+        return MediaTrackStatus(
+            player_name=target_info.short_name if target_info else "",
+            bus_name=target_info.bus_name if target_info else "",
+            playback_status=target_info.playback_status if target_info else "Stopped",
+            title=title,
+            artist=artist,
+            album=album,
+            art_bytes=art_bytes,
+            position_sec=position_sec,
+            duration_sec=duration_sec,
+            volume_percent=vol_pct,
+            volume_backend=vol_backend,
+        )
+
     # ------------------------------------------------------------------
     # Public thread-safe API (mirrors MprisController)
     # ------------------------------------------------------------------
@@ -271,6 +373,19 @@ class WindowsMediaController:
         except Exception as exc:
             logger.debug("Windows list_players failed: %s", exc)
             return []
+
+    def get_media_status(
+        self,
+        preferred_player: str = "",
+        fallback_system: bool = True,
+    ) -> MediaTrackStatus:
+        try:
+            return self._submit(
+                self._get_media_status_async(preferred_player, fallback_system)
+            )
+        except Exception as exc:
+            logger.debug("Windows get_media_status failed: %s", exc)
+            return MediaTrackStatus()
 
     def play(self, preferred_player: str = "") -> ActionResult:
         try:

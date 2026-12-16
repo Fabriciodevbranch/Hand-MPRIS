@@ -5,13 +5,18 @@ from __future__ import annotations
 import pytest
 
 from hand_mpris.config import AppConfig
-from hand_mpris.mouse_controller import MouseInputController
+from hand_mpris.mouse_controller import (
+    MouseInputController,
+    _MOUSEEVENTF_HWHEEL,
+    _MOUSEEVENTF_WHEEL,
+    _WHEEL_DELTA,
+)
 from hand_mpris.mouse_gestures import (
     MouseEvent,
     MouseEventType,
     MouseGestureTracker,
 )
-from hand_mpris.tracker import HandFrame
+from hand_mpris.tracker import DetectedHand, HandFrame, normalize_handedness
 
 
 def _make_mouse_hand(
@@ -153,3 +158,113 @@ def test_mouse_controller_subpixel_and_safe_close() -> None:
     ctrl.close()
     assert fake.closed is True
     assert fake.writes[-1][2] == 0
+
+
+def test_normalize_handedness_mirrored_and_unmirrored() -> None:
+    assert normalize_handedness("Right", mirrored=True) == "Right"
+    assert normalize_handedness("Left", mirrored=True) == "Left"
+    assert normalize_handedness("Right", mirrored=False) == "Left"
+    assert normalize_handedness("Left", mirrored=False) == "Right"
+
+
+def test_secondary_hand_pinch_toggles_primary_hand_xy_scroll_and_returns() -> None:
+    cfg = AppConfig(
+        app_mode="mouse",
+        mouse_primary_hand="right",
+        mouse_tracking_mode="relative",
+        mouse_smoothing=0.0,
+        mouse_drag_enabled=True,
+    )
+    tracker = MouseGestureTracker(cfg)
+
+    def _dual(t: float, rx: float, ry: float, sec_pinch: str = "none", r_pinch: str = "none") -> HandFrame:
+        right = DetectedHand(landmarks=_make_mouse_hand(cx=rx, cy=ry, pinch=r_pinch), handedness="Right", confidence=0.95)
+        left = DetectedHand(landmarks=_make_mouse_hand(cx=0.25, cy=0.50, pinch=sec_pinch), handedness="Left", confidence=0.95)
+        return HandFrame(timestamp=t, landmarks=right.landmarks, handedness="Right", confidence=0.95, hands=(right, left))
+
+    # 1. Showing ONLY secondary (Left) hand must NOT move cursor when primary is Right
+    only_left = DetectedHand(landmarks=_make_mouse_hand(cx=0.25, cy=0.50), handedness="Left", confidence=0.95)
+    s_idle = tracker.update(HandFrame(timestamp=0.0, landmarks=only_left.landmarks, handedness="Left", hands=(only_left,)))
+    assert s_idle.pointer_norm is None
+    assert s_idle.events == ()
+
+    # 2. Normal movement with Right (primary) hand while Left (secondary) is unpinched
+    tracker.update(_dual(0.05, 0.60, 0.50, sec_pinch="none"))
+    s_move = tracker.update(_dual(0.08, 0.68, 0.55, sec_pinch="none"))
+    assert s_move.scroll_mode is False
+    assert any(e.event_type == MouseEventType.MOVE_REL for e in s_move.events)
+
+    # 3. Engage Left (secondary) Thumb+Index pinch -> primary hand enters X/Y scroll mode
+    for i in range(3):
+        s_eng = tracker.update(_dual(0.15 + i * 0.03, 0.68, 0.55, sec_pinch="left"))
+    assert s_eng.scroll_mode is True
+    assert s_eng.secondary_pinching is True
+
+    # Move primary hand RIGHT and UP -> positive scroll dx (right) and positive scroll dy (up), NO cursor moves
+    s_scroll = tracker.update(_dual(0.28, 0.78, 0.42, sec_pinch="left"))
+    assert s_scroll.scroll_mode is True
+    scroll_evs = [e for e in s_scroll.events if e.event_type == MouseEventType.SCROLL]
+    assert len(scroll_evs) == 1
+    assert scroll_evs[0].dx > 0
+    assert scroll_evs[0].dy > 0
+    assert not any(e.event_type in (MouseEventType.MOVE_REL, MouseEventType.MOVE_ABS) for e in s_scroll.events)
+
+    # Move primary hand LEFT and DOWN -> negative scroll dx (left) and negative scroll dy (down)
+    s_scroll2 = tracker.update(_dual(0.32, 0.66, 0.58, sec_pinch="left"))
+    scroll_evs2 = [e for e in s_scroll2.events if e.event_type == MouseEventType.SCROLL]
+    assert len(scroll_evs2) == 1
+    assert scroll_evs2[0].dx < 0
+    assert scroll_evs2[0].dy < 0
+
+    # 4. Release secondary pinch -> returns to normal primary cursor movement cleanly
+    for i in range(3):
+        s_rel = tracker.update(_dual(0.40 + i * 0.03, 0.66, 0.58, sec_pinch="none"))
+    assert s_rel.scroll_mode is False
+    s_back = tracker.update(_dual(0.55, 0.74, 0.62, sec_pinch="none"))
+    assert s_back.scroll_mode is False
+    assert any(e.event_type == MouseEventType.MOVE_REL for e in s_back.events)
+
+
+def test_left_handed_primary_config_and_drag_release_on_scroll() -> None:
+    cfg = AppConfig(
+        app_mode="mouse",
+        mouse_primary_hand="left",
+        mouse_tracking_mode="relative",
+        mouse_smoothing=0.0,
+        mouse_drag_enabled=True,
+    )
+    tracker = MouseGestureTracker(cfg)
+
+    def _dual(t: float, lx: float, ly: float, l_pinch: str = "none", r_pinch: str = "none") -> HandFrame:
+        left = DetectedHand(landmarks=_make_mouse_hand(cx=lx, cy=ly, pinch=l_pinch), handedness="Left", confidence=0.95)
+        right = DetectedHand(landmarks=_make_mouse_hand(cx=0.75, cy=0.50, pinch=r_pinch), handedness="Right", confidence=0.95)
+        return HandFrame(timestamp=t, landmarks=left.landmarks, handedness="Left", confidence=0.95, hands=(left, right))
+
+    # Engage primary (Left) hand drag
+    for i in range(3):
+        tracker.update(_dual(0.05 + i * 0.03, 0.30, 0.50, l_pinch="left", r_pinch="none"))
+
+    # Now pinch secondary (Right) hand -> must release LEFT_UP safely and enter scroll mode
+    events_on_switch = []
+    for i in range(3):
+        snap = tracker.update(_dual(0.20 + i * 0.03, 0.30, 0.50, l_pinch="left", r_pinch="left"))
+        events_on_switch.extend(e.event_type for e in snap.events)
+    assert MouseEventType.LEFT_UP in events_on_switch
+    assert snap.scroll_mode is True
+
+
+def test_win32_scroll_dispatch_accumulates_x_and_y_notches() -> None:
+    calls: list[tuple[int, int, int, int]] = []
+    ctrl = MouseInputController(
+        win32_sender=lambda dx, dy, flags, data=0: (calls.append((dx, dy, flags, data)), True)[1]
+    )
+    ctrl._backend = "win32"
+    ctrl._tracking_mode = "relative"
+
+    # Sub-notch scroll accumulates until >= 0.5
+    ctrl.dispatch(MouseEvent(MouseEventType.SCROLL, 0.0, dx=0.4, dy=0.4))
+    assert calls == []
+    ctrl.dispatch(MouseEvent(MouseEventType.SCROLL, 0.03, dx=0.4, dy=0.4))
+    flags_sent = {c[2]: c[3] for c in calls}
+    assert flags_sent[_MOUSEEVENTF_WHEEL] == _WHEEL_DELTA
+    assert flags_sent[_MOUSEEVENTF_HWHEEL] == _WHEEL_DELTA

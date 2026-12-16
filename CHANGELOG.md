@@ -2,6 +2,17 @@
 
 All notable changes to **Hand MPRIS** are documented in this file.
 
+## [1.1.0] - 2026-12-16
+### Added
+- **Widescreen Multi-Tab Dashboard UI**: Redesigned PySide6 interface with a top live telemetry bar (`Webcam`, `MPRIS / Mode`, `Voice`, `FPS`, global Service switch), left icon+label navigation rail (`Home`, `Gestures`, `Air-Mouse`, `Picture`, `Voice`, `Themes`, `Settings`, `About`), mode-aware live gesture activity meters, auto-scrolling timestamped Action Log, and CPU/RAM telemetry strip.
+- **Live Audio & Media Status Card**: Displays Now Playing album art, track title & artist, clickable `Previous` / `Play-Pause` / `Next` buttons, playback progress timeline, and a custom glowing **Circular Volume Gauge** synced with Linux MPRIS2 / PipeWire / PulseAudio and Windows GSMTC / WASAPI.
+- **5th Theme — Olive & Soft Purple**: Added warm earthy olive surfaces paired with soft lavender-purple highlights alongside Lavender (Default), Soft Pink & White, Cozy Blue, and Twilight Dark, with an interactive visual **Themes** gallery tab.
+- **FPS-First Camera Pixel Format Negotiation**: Added `Auto` / `MJPEG` / `YUYV` (Linux V4L2) and `Auto` / `MJPEG` / `YUY2` (Windows DirectShow) combobox beside Resolution. `Auto` negotiates directly with the camera driver, preferring MJPEG when uncompressed YUV limits resolution or FPS and prioritizing FPS over quality.
+- **Dual-Hand Air-Mouse Mode (Primary Hand + Secondary-Pinch X/Y Scroll)**: Choose **Right** or **Left** primary hand in Air-Mouse settings; pinching Thumb + Index on your secondary hand smoothly switches the primary hand into 2D X/Y scrolling across Linux (`evdev.UInput` / `xdotool`) and Windows (`Win32 SendInput`) until released.
+### Changed
+- Action log now appends chronologically at the bottom and auto-scrolls to the newest entry.
+- Camera preview HUD normalizes arrows/dashes cleanly for OpenCV fonts and keeps column widths stable across modes.
+
 ## [1.0.1] - 2026-12-15
 ### Added
 - **Auto-Downloading MediaPipe Model**: Automatically fetches `hand_landmarker.task` on first run if missing (no manual download step required).

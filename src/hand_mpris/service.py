@@ -48,6 +48,9 @@ class ServiceStatus:
     pose_label: str = ""
     countdown_sec: float = 0.0
     mouse_backend: str = ""
+    hand_confidence: float = 0.0
+    handedness: str = ""
+    camera_format: str = ""
 
 
 class GestureService:
@@ -127,6 +130,7 @@ class GestureService:
                 or new_cfg.mirror_video != self._config.mirror_video
                 or new_cfg.frame_width != self._config.frame_width
                 or new_cfg.frame_height != self._config.frame_height
+                or new_cfg.camera_format != self._config.camera_format
             )
             mode_changed = new_cfg.app_mode != self._config.app_mode
             self._config = new_cfg
@@ -224,6 +228,14 @@ class GestureService:
                 self._on_action(event, result)
             except Exception as exc:
                 logger.debug("on_action callback failed: %s", exc)
+
+    def trigger_media_action(self, action: str) -> ActionResult:
+        """Manually trigger play/pause/next/previous using MPRIS + Spotify Web fallback."""
+        with self._lock:
+            cfg = self._config
+        result = self._dispatch_playback_action(action, cfg)
+        self._emit_action(None, result)
+        return result
 
     def _dispatch_playback_action(self, action: str, cfg: AppConfig) -> ActionResult:
         """Dispatch Play/Pause/Next/Previous to MPRIS2, falling back to Spotify Web extension."""
@@ -379,6 +391,7 @@ class GestureService:
             height=cfg.frame_height,
             fps=cfg.target_fps,
             mirror=cfg.mirror_video,
+            pixel_format=cfg.camera_format,
         )
         cam.open()
         return cam
@@ -394,12 +407,14 @@ class GestureService:
             tracker = HandTracker()
             camera = self._open_camera_from_config()
             active_cam = camera.active_device_path
+            active_fmt = camera.active_pixel_format
             self._emit_status(
                 ServiceStatus(
                     running=True,
                     state="Active",
                     camera_path=active_cam,
                     app_mode=init_mode,
+                    camera_format=active_fmt,
                 )
             )
 
@@ -424,12 +439,14 @@ class GestureService:
                     self._picture.reset()
                     camera = self._open_camera_from_config()
                     active_cam = camera.active_device_path
+                    active_fmt = camera.active_pixel_format
                     self._emit_status(
                         ServiceStatus(
                             running=True,
                             state="Active",
                             camera_path=active_cam,
                             app_mode=cur_mode,
+                            camera_format=active_fmt,
                         )
                     )
 
@@ -439,10 +456,13 @@ class GestureService:
                     time.sleep(0.03)
                     continue
 
-                hand_frame = tracker.process(frame, timestamp=loop_start)
                 with self._lock:
                     cfg = self._config
                     preview = self._preview_enabled
+
+                hand_frame = tracker.process(
+                    frame, timestamp=loop_start, mirrored=cfg.mirror_video
+                )
 
                 mode = cfg.app_mode
                 snapshot: AnySnapshot
@@ -526,6 +546,9 @@ class GestureService:
                                 app_mode="mouse",
                                 pose_label=snapshot.pose_label,
                                 mouse_backend=self._mouse_input.backend_label,
+                                hand_confidence=hand_frame.confidence,
+                                handedness=hand_frame.handedness,
+                                camera_format=active_fmt,
                             )
                         )
                     elif mode == "picture" and isinstance(snapshot, PictureSnapshot):
@@ -544,6 +567,9 @@ class GestureService:
                                     else snapshot.pose.value
                                 ),
                                 countdown_sec=snapshot.remaining_sec,
+                                hand_confidence=hand_frame.confidence,
+                                handedness=hand_frame.handedness,
+                                camera_format=active_fmt,
                             )
                         )
                     elif isinstance(snapshot, GestureSnapshot):
@@ -558,6 +584,9 @@ class GestureService:
                                 listening=is_listening,
                                 app_mode="mpris",
                                 pose_label=snapshot.pose.value,
+                                hand_confidence=hand_frame.confidence,
+                                handedness=hand_frame.handedness,
+                                camera_format=active_fmt,
                             )
                         )
 

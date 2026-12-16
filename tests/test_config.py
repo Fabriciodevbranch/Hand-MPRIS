@@ -75,6 +75,7 @@ def test_v030_experimental_defaults_and_clamping(tmp_path: Path) -> None:
     assert defaults.mouse_drag_enabled is True
     assert defaults.picture_countdown_sec == 3
     assert defaults.picture_date_format == "dd-MM-yy"
+    assert defaults.show_tracking_overlay is True
 
     cfg = AppConfig(
         app_mode="invalid_mode",
@@ -108,6 +109,7 @@ def test_v030_experimental_defaults_and_clamping(tmp_path: Path) -> None:
         mouse_drag_enabled=False,
         picture_countdown_sec=5,
         picture_date_format="yyyy-MM-dd",
+        show_tracking_overlay=False,
     )
     saved.save(cfg_file)
     loaded = AppConfig.load(cfg_file)

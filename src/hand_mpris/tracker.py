@@ -29,12 +29,33 @@ HAND_CONNECTIONS: tuple[tuple[int, int], ...] = (
 
 
 @dataclass(frozen=True)
+class DetectedHand:
+    """Single detected hand with 21 normalized landmarks and physical handedness."""
+
+    landmarks: tuple[tuple[float, float, float], ...]
+    handedness: str = ""  # "Left" or "Right" (user's physical hand)
+    confidence: float = 0.0
+
+
+@dataclass(frozen=True)
 class HandFrame:
-    """Single frame of hand tracking output."""
+    """Single frame of hand tracking output (supports up to 2 hands)."""
 
     timestamp: float
     landmarks: tuple[tuple[float, float, float], ...] | None
     handedness: str = ""
+    confidence: float = 0.0
+    hands: tuple[DetectedHand, ...] = ()
+
+
+def normalize_handedness(raw_label: str, mirrored: bool = True) -> str:
+    """Return user's physical hand ('Left'/'Right') from MediaPipe's mirrored-assumed output."""
+    clean = (raw_label or "").strip().capitalize()
+    if clean not in ("Left", "Right"):
+        return clean
+    if not mirrored:
+        return "Left" if clean == "Right" else "Right"
+    return clean
 
 
 class HandTracker:
@@ -47,6 +68,7 @@ class HandTracker:
         min_presence_confidence: float = 0.55,
         min_tracking_confidence: float = 0.50,
         auto_download: bool = True,
+        num_hands: int = 2,
     ) -> None:
         self._model_path = model_path or default_model_path()
         if not self._model_path.exists():
@@ -61,7 +83,7 @@ class HandTracker:
         options = mp_vision.HandLandmarkerOptions(
             base_options=base_options,
             running_mode=mp_vision.RunningMode.VIDEO,
-            num_hands=1,
+            num_hands=max(1, int(num_hands)),
             min_hand_detection_confidence=min_detection_confidence,
             min_hand_presence_confidence=min_presence_confidence,
             min_tracking_confidence=min_tracking_confidence,
@@ -69,8 +91,13 @@ class HandTracker:
         self._landmarker = mp_vision.HandLandmarker.create_from_options(options)
         self._last_ts_ms: int = 0
 
-    def process(self, bgr_frame: np.ndarray, timestamp: float | None = None) -> HandFrame:
-        """Detect hand landmarks in a BGR OpenCV frame."""
+    def process(
+        self,
+        bgr_frame: np.ndarray,
+        timestamp: float | None = None,
+        mirrored: bool = True,
+    ) -> HandFrame:
+        """Detect up to 2 hands in a BGR OpenCV frame."""
         now = timestamp if timestamp is not None else time.monotonic()
         ts_ms = int(now * 1000)
         if ts_ms <= self._last_ts_ms:
@@ -82,16 +109,29 @@ class HandTracker:
         result = self._landmarker.detect_for_video(mp_image, ts_ms)
 
         if not result.hand_landmarks:
-            return HandFrame(timestamp=now, landmarks=None, handedness="")
+            return HandFrame(timestamp=now, landmarks=None, handedness="", confidence=0.0, hands=())
 
-        hand = result.hand_landmarks[0]
-        coords = tuple((float(lm.x), float(lm.y), float(lm.z)) for lm in hand)
+        detected: list[DetectedHand] = []
+        for idx, hand in enumerate(result.hand_landmarks):
+            coords = tuple((float(lm.x), float(lm.y), float(lm.z)) for lm in hand)
+            handedness = ""
+            confidence = 0.0
+            if result.handedness and idx < len(result.handedness) and result.handedness[idx]:
+                top_cat = result.handedness[idx][0]
+                handedness = normalize_handedness(top_cat.category_name or "", mirrored=mirrored)
+                confidence = max(0.0, min(1.0, float(getattr(top_cat, "score", 0.0) or 0.0)))
+            detected.append(
+                DetectedHand(landmarks=coords, handedness=handedness, confidence=confidence)
+            )
 
-        handedness = ""
-        if result.handedness and result.handedness[0]:
-            handedness = result.handedness[0][0].category_name or ""
-
-        return HandFrame(timestamp=now, landmarks=coords, handedness=handedness)
+        primary = detected[0]
+        return HandFrame(
+            timestamp=now,
+            landmarks=primary.landmarks,
+            handedness=primary.handedness,
+            confidence=primary.confidence,
+            hands=tuple(detected),
+        )
 
     def close(self) -> None:
         try:
