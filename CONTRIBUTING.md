@@ -1,3 +1,5 @@
+🌐 **Languages:** **English** · [Português (BR)](docs/i18n/pt-br/CONTRIBUTING.md) · [Español](docs/i18n/es/CONTRIBUTING.md) · [Deutsch](docs/i18n/de/CONTRIBUTING.md) · [Français](docs/i18n/fr/CONTRIBUTING.md) · [日本語](docs/i18n/ja/CONTRIBUTING.md) · [中文](docs/i18n/zh/CONTRIBUTING.md) · [Русский](docs/i18n/ru/CONTRIBUTING.md)
+
 # Contributing to Hand MPRIS
 
 Thank you for considering contributing to **Hand MPRIS**! Bug reports, gesture feel improvements, theme ideas, Windows/macOS platform backends, and pull requests are all welcome.
