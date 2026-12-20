@@ -1,3 +1,5 @@
+🌐 **Languages:** **English** · [Português (BR)](docs/i18n/pt-br/CHANGELOG.md) · [Español](docs/i18n/es/CHANGELOG.md) · [Deutsch](docs/i18n/de/CHANGELOG.md) · [Français](docs/i18n/fr/CHANGELOG.md) · [日本語](docs/i18n/ja/CHANGELOG.md) · [中文](docs/i18n/zh/CHANGELOG.md) · [Русский](docs/i18n/ru/CHANGELOG.md)
+
 # Changelog
 
 All notable changes to **Hand MPRIS** are documented in this file.

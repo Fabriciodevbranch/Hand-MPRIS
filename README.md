@@ -1,5 +1,7 @@
 <div align="center">
 
+🌐 **Languages:** **English** · [Português (BR)](docs/i18n/pt-br/README.md) · [Español](docs/i18n/es/README.md) · [Deutsch](docs/i18n/de/README.md) · [Français](docs/i18n/fr/README.md) · [日本語](docs/i18n/ja/README.md) · [中文](docs/i18n/zh/README.md) · [Русский](docs/i18n/ru/README.md)
+
 # Hand MPRIS
 
 ### Control your computer without touching it.
@@ -91,9 +93,9 @@ We believe in being completely transparent about what stays on your PC and what 
 | **Voice media / web lookup** *(“play The Killers”, “open R7”, “search …”)* | — | Queries YouTube Music, YouTube, Wikidata, or Google / DuckDuckGo to open the requested link in your browser |
 | **Companion browser extension** | ✅ 100% | Localhost only (`127.0.0.1:38471`) |
 
-**First-Run Model Downloads:**
-- **Hand Landmarker (`~7.5 MB`, required once):** On first launch (if not bundled locally), Hand MPRIS downloads `hand_landmarker.task` from Google MediaPipe storage into your local app data folder and **verifies its SHA-256 checksum** before activating it.
-- **Local Whisper (`~145 MB` `base` or `~460 MB` `small`, optional):** Downloaded from HuggingFace Hub **only** if you turn on the Voice Assistant with **Auto-Detect Language (Local Whisper)**.
+**First-Run Model Downloads & Memory Lifecycle:**
+- **Hand Landmarker (`~7.5 MB`, required once):** On first launch (if not bundled locally), Hand MPRIS downloads `hand_landmarker.task` from Google MediaPipe storage into your local app data folder and **enforces pinned SHA-256 checksum verification on every initialization** (for both cached and newly downloaded files).
+- **Local Whisper (`~145 MB` `base` or `~460 MB` `small`, optional):** Downloaded from HuggingFace Hub **only** if you turn on the Voice Assistant with **Auto-Detect Language (Local Whisper)**. Whisper automatically **unloads from RAM whenever the service is switched off**, and switching model sizes releases the previous model before loading the new one.
 
 See **[SECURITY.md](SECURITY.md)** for the pinned SHA-256 hash and browser bridge security architecture.
 
@@ -114,6 +116,35 @@ See **[SECURITY.md](SECURITY.md)** for the pinned SHA-256 hash and browser bridg
 
 ---
 
+## How It Works (App Flow)
+
+```mermaid
+flowchart LR
+    Cam["Webcam Input\nV4L2 / DirectShow\nAuto · MJPEG · YUYV/YUY2"] --> Track["MediaPipe 2-Hand Tracker\n21 3D Landmarks\nAlways-On SHA-256 Verified"]
+    Track --> Router{"Active App Mode\n(GestureService)"}
+
+    Router -->|"Media Mode"| MediaFSM["Gesture Recognizer\nOpen/Close · Swipes · Vol\nCircular Index-Finger Vol"]
+    Router -->|"Air-Mouse Mode"| MouseFSM["Dual-Hand Mouse Tracker\nPrimary Cursor & Pinches\nSecondary Pinch → 2D Scroll"]
+    Router -->|"Picture Mode"| PicFSM["Photo Countdown Shutter\nOpen → Closed Timer (1–15s)"]
+
+    MediaFSM -->|"Play · Pause · Skip · Vol"| OS_Media["Media & Audio Backend\nLinux MPRIS2 / PipeWire\nWindows GSMTC / WASAPI"]
+    MediaFSM -->|"1-Finger Voice"| Voice["Local Whisper (8-Lang)\nIntent Parser & Resolvers\n(Auto-Unloads on Stop)"]
+    MediaFSM -->|"2-Finger Close"| Bridge["Hardened Localhost Bridge\n127.0.0.1:38471 · FILO Stack\nMV3 Browser Extension"]
+    Voice -->|"Music · Video · Site · Search"| Bridge
+    Voice -.->|"Voice Playback Cmds"| OS_Media
+    OS_Media -.->|"Spotify Web Connect"| Bridge
+
+    MouseFSM -->|"ΣΔ Sub-Pixel & Scroll"| OS_Mouse["Virtual Mouse Output\nLinux uinput / xdotool\nWindows Win32 SendInput"]
+    PicFSM -->|"Clean Raw Frame"| OS_Pic["Pictures Folder\nhand_mpris_date/*.jpg"]
+
+    Router -.->|"HUD Preview · Meters · Log"| UI["PySide6 Dashboard (5 Themes)\nLive Media Status & Vol Ring"]
+    OS_Media -.->|"Now Playing & Volume"| UI
+```
+
+*For the full thread-level diagram, module map, and configuration reference, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) or open [docs/architecture.drawio](docs/architecture.drawio).*
+
+---
+
 ## Distribution Roadmap
 
 | Distribution | Status |
@@ -127,7 +158,9 @@ See **[SECURITY.md](SECURITY.md)** for the pinned SHA-256 hash and browser bridg
 
 ## Contributing & Documentation
 
-- **[Architecture & Technical Reference](docs/ARCHITECTURE.md)** — Platform compatibility matrix, full gesture tables, Mermaid pipeline diagram, CLI options, and configuration keys.
+- **[Architecture & Technical Reference](docs/ARCHITECTURE.md)** — Platform compatibility matrix, full gesture tables (including Dual-Hand Air-Mouse Scroll), Mermaid pipeline diagram, v1.1.1 lifecycle & memory architecture, CLI options, and configuration keys.
+- **[The Nerd Math Behind Hand MPRIS](docs/NERD_MATH.md)** — Deep dive into OpenCV tensor/color math, USB YUYV vs. MJPEG DCT bandwidth, weak-perspective palm-unit scaling, `atan2(cross, dot)` angular accumulation, time-varying EMA filtering, and sigma-delta sub-pixel quantization.
 - **[Editable Architecture Diagram](docs/architecture.drawio)** — Open directly in draw.io / diagrams.net.
+- **8-Language Documentation (`docs/i18n/`)** — Every documentation file is available in English, Português (BR), Español, Deutsch, Français, 日本語, 中文, and Русский via the `🌐` switcher bar at the top of each page.
 - **[Contributing Guide](CONTRIBUTING.md)** — Dev setup, testing, and PR checklist.
 - **[Changelog](CHANGELOG.md)** · **[Security & Privacy](SECURITY.md)** · **[MIT License](LICENSE)**

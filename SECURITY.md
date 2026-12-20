@@ -1,3 +1,5 @@
+🌐 **Languages:** **English** · [Português (BR)](docs/i18n/pt-br/SECURITY.md) · [Español](docs/i18n/es/SECURITY.md) · [Deutsch](docs/i18n/de/SECURITY.md) · [Français](docs/i18n/fr/SECURITY.md) · [日本語](docs/i18n/ja/SECURITY.md) · [中文](docs/i18n/zh/SECURITY.md) · [Русский](docs/i18n/ru/SECURITY.md)
+
 # Security & Privacy Policy
 
 ## Local-First Privacy Architecture
