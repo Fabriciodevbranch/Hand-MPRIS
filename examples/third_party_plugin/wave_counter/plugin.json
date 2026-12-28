@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "com.example.wave-counter",
+  "name": "Wave Counter",
+  "version": "1.0.0",
+  "api_version": "1.0",
+  "description": "Minimal standalone third-party plugin that counts horizontal hand waves using the Hand-MPRIS v2.0 public SDK.",
+  "author": "Community Example",
+  "entrypoint": "wave_counter.plugin:WaveCounterPlugin",
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "vision.landmarks.read"
+  ],
+  "dependencies": [],
+  "bundled": false,
+  "license": "MIT",
+  "publisher": "com.example"
+}

@@ -23,7 +23,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--headless",
         action="store_true",
-        help="Run gesture tracking without opening the GTK4 window.",
+        help="Run gesture tracking without opening the PySide6 desktop window.",
     )
     parser.add_argument(
         "--camera",
@@ -39,9 +39,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("mpris", "mouse", "picture"),
+        type=str,
         default="",
-        help="Override operating mode (mpris, mouse, or picture).",
+        help="Override operating mode (mpris, mouse, picture, or a plugin mode ID).",
     )
     parser.add_argument(
         "--config",
@@ -52,7 +52,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--list-cameras",
         action="store_true",
-        help="List detected V4L2 capture cameras and exit.",
+        help="List detected video capture cameras and exit.",
+    )
+    parser.add_argument(
+        "--list-plugins",
+        action="store_true",
+        help="Statically list discovered bundled and third-party plugins and exit.",
     )
     parser.add_argument(
         "--debug",
@@ -117,6 +122,25 @@ def main(argv: list[str] | None = None) -> int:
             print("No usable video capture cameras found.")
         for cam in cams:
             print(f"{cam.path}\t{cam.name}")
+        return 0
+
+    if args.list_plugins:
+        from hand_mpris.plugin_runtime.installer import default_external_plugins_dir
+        from hand_mpris.plugin_runtime.manager import PluginManager
+        from hand_mpris.plugins.bundled import BUNDLED_PLUGINS_DIR
+
+        pm = PluginManager(
+            bundled_dirs=[BUNDLED_PLUGINS_DIR],
+            external_dirs=[default_external_plugins_dir()],
+        )
+        records = pm.discover()
+        if not records:
+            print("No plugins discovered.")
+        for rec in records:
+            m = rec.manifest
+            src = "bundled" if rec.is_bundled else "external"
+            compat = "compatible" if rec.compatibility.compatible else "incompatible"
+            print(f"{m.id}\t{m.version}\t{src}\t{compat}\t{m.name}")
         return 0
 
     if args.headless:

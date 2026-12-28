@@ -47,6 +47,11 @@ from hand_mpris.platform_info import (
     is_windows,
     open_path_in_file_manager,
 )
+from hand_mpris.plugin_runtime.config_migration import (
+    BUNDLED_AIR_MOUSE_ID,
+    BUNDLED_PICTURE_CAPTURE_ID,
+    BUNDLED_VOICE_ASSISTANT_ID,
+)
 from hand_mpris.resolvers import DEFAULT_MUSIC_PLATFORMS, SEARCH_ENGINES
 from hand_mpris.resources import get_app_icon_path, get_extension_dir
 from hand_mpris.service import AnySnapshot, GestureService, ServiceStatus
@@ -63,7 +68,9 @@ from hand_mpris.ui.dashboard_widgets import (
 )
 from hand_mpris.ui.media_card import MediaStatusCard
 from hand_mpris.ui.overlay import render_preview_overlay
+from hand_mpris.ui.plugin_manager import PluginManagerWidget
 from hand_mpris.ui.themes import THEME_OPTIONS, THEMES, build_stylesheet, get_theme
+from hand_mpris_sdk.models import PluginState
 from hand_mpris.ui.widgets import (
     ActionRow,
     ComboRow,
@@ -100,9 +107,16 @@ _TAB_ORDER: tuple[str, ...] = (
     "mouse",
     "picture",
     "voice",
+    "plugins",
     "themes",
     "settings",
 )
+
+_BUNDLED_TAB_PLUGIN_MAP: dict[str, str] = {
+    "mouse": BUNDLED_AIR_MOUSE_ID,
+    "picture": BUNDLED_PICTURE_CAPTURE_ID,
+    "voice": BUNDLED_VOICE_ASSISTANT_ID,
+}
 
 
 class _UiSignals(QObject):
@@ -171,6 +185,9 @@ class HandMprisWindow(QMainWindow):
         )
 
         self._nav_buttons: dict[str, SidebarNavButton] = {}
+        self._dynamic_tab_buttons: dict[str, SidebarNavButton] = {}
+        self._dynamic_tab_pages: dict[str, QWidget] = {}
+        self._dynamic_dashboard_cards: dict[str, QWidget] = {}
         self._theme_cards: dict[str, ThemePreviewCard] = {}
         self._mpris_meter_rows: dict[str, GestureMeterRow] = {}
         self._mouse_meter_rows: dict[str, GestureMeterRow] = {}
@@ -182,6 +199,7 @@ class HandMprisWindow(QMainWindow):
         self._refresh_cameras(initial=True)
         self._schedule_media_poll()
         self._sync_widgets_from_config()
+        self._sync_plugin_ui_contributions()
         self._select_tab("home")
 
         # Poll active media players, track status, and process metrics every 2s without blocking UI
@@ -218,6 +236,7 @@ class HandMprisWindow(QMainWindow):
         self._pages.addWidget(self._build_mouse_page())
         self._pages.addWidget(self._build_picture_page())
         self._pages.addWidget(self._build_voice_page())
+        self._pages.addWidget(self._build_plugins_page())
         self._pages.addWidget(self._build_themes_page())
         self._pages.addWidget(self._build_settings_page())
         body_row.addWidget(self._pages, 1)
@@ -311,6 +330,7 @@ class HandMprisWindow(QMainWindow):
             ("mouse", "◎", "Air-Mouse"),
             ("picture", "▣", "Picture"),
             ("voice", "♪", "Voice"),
+            ("plugins", "❖", "Plugins"),
             ("themes", "◐", "Themes"),
         ]
         for key, glyph, label in top_items:
@@ -318,6 +338,12 @@ class HandMprisWindow(QMainWindow):
             btn.clicked.connect(lambda _checked=False, k=key: self._select_tab(k))
             layout.addWidget(btn)
             self._nav_buttons[key] = btn
+
+        # Dynamic container for third-party plugin sidebar_tab contributions
+        self._dynamic_nav_layout = QVBoxLayout()
+        self._dynamic_nav_layout.setContentsMargins(0, 0, 0, 0)
+        self._dynamic_nav_layout.setSpacing(6)
+        layout.addLayout(self._dynamic_nav_layout)
 
         layout.addStretch(1)
 
@@ -405,6 +431,10 @@ class HandMprisWindow(QMainWindow):
         right_col.addWidget(self._build_gesture_activity_card(), 3)
         right_col.addWidget(self._build_multimodal_card(), 0)
         right_col.addWidget(self._build_system_card(), 0)
+        self._dynamic_cards_layout = QVBoxLayout()
+        self._dynamic_cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._dynamic_cards_layout.setSpacing(10)
+        right_col.addLayout(self._dynamic_cards_layout, 0)
 
         grid.addLayout(left_col, 54)
         grid.addLayout(right_col, 46)
@@ -928,7 +958,171 @@ class HandMprisWindow(QMainWindow):
         return self._wrap_scroll_page(page)
 
     # ------------------------------------------------------------------
-    # Tab 6: Themes Gallery (5 Live Switchable Themes incl. Olive & Soft Purple)
+    # Tab 6: Plugin Manager (Bundled & Third-Party Local Plugins)
+    # ------------------------------------------------------------------
+
+    def _build_plugins_page(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(14)
+
+        col.addWidget(
+            self._make_page_header(
+                "Plugin Manager",
+                "Manage bundled first-party modules and trusted local third-party plugins without restarting",
+            )
+        )
+
+        self._plugin_manager_widget = PluginManagerWidget(
+            plugin_manager=self._service.plugin_manager,
+            theme_key=self._config.ui_theme,
+            on_toggle_override=self._handle_plugin_manager_toggle,
+            parent=page,
+        )
+        self._plugin_manager_widget.plugins_changed.connect(
+            self._sync_plugin_ui_contributions
+        )
+        col.addWidget(self._plugin_manager_widget)
+        col.addStretch(1)
+        return self._wrap_scroll_page(page)
+
+    def _handle_plugin_manager_toggle(self, plugin_id: str, enabled: bool) -> bool:
+        """Synchronize bundled plugin enable/disable with AppConfig & mode state."""
+        if plugin_id == BUNDLED_VOICE_ASSISTANT_ID:
+            self._config.experimental_voice_search = bool(enabled)
+            self._sync_widgets_from_config()
+            self._apply_and_save_config()
+            return True
+        if plugin_id == BUNDLED_AIR_MOUSE_ID:
+            if enabled:
+                self._config.app_mode = "mouse"
+            elif self._config.app_mode == "mouse":
+                self._config.app_mode = "mpris"
+            self._sync_widgets_from_config()
+            self._apply_and_save_config()
+            if not enabled:
+                self._service.plugin_manager.disable(BUNDLED_AIR_MOUSE_ID)
+            return True
+        if plugin_id == BUNDLED_PICTURE_CAPTURE_ID:
+            if enabled:
+                self._config.app_mode = "picture"
+            elif self._config.app_mode == "picture":
+                self._config.app_mode = "mpris"
+            self._sync_widgets_from_config()
+            self._apply_and_save_config()
+            if not enabled:
+                self._service.plugin_manager.disable(BUNDLED_PICTURE_CAPTURE_ID)
+            return True
+        return False
+
+    def _sync_plugin_ui_contributions(self) -> None:
+        """Dynamically mount/unmount plugin UI contributions on the Qt main thread."""
+        pm = self._service.plugin_manager
+
+        # 1. Hide sidebar tabs for explicitly DISABLED or INCOMPATIBLE bundled plugins
+        for tab_key, pid in _BUNDLED_TAB_PLUGIN_MAP.items():
+            btn = self._nav_buttons.get(tab_key)
+            rec = pm.get_plugin(pid)
+            if btn is not None and rec is not None:
+                visible = rec.state not in (PluginState.DISABLED, PluginState.INCOMPATIBLE)
+                btn.setVisible(visible)
+                if not visible and self._active_tab == tab_key:
+                    self._select_tab("home")
+
+        # 2. Dynamically mount/unmount third-party sidebar_tab contributions
+        bundled_ids = set(_BUNDLED_TAB_PLUGIN_MAP.values())
+        active_ext_tabs = {
+            c.contribution_id: c
+            for c in pm.get_ui_contributions("sidebar_tab")
+            if c.plugin_id not in bundled_ids
+        }
+        for cid in list(self._dynamic_tab_buttons.keys()):
+            if cid not in active_ext_tabs:
+                btn = self._dynamic_tab_buttons.pop(cid)
+                self._dynamic_nav_layout.removeWidget(btn)
+                btn.deleteLater()
+                page = self._dynamic_tab_pages.pop(cid, None)
+                if page is not None:
+                    self._pages.removeWidget(page)
+                    page.deleteLater()
+                if self._active_tab == cid:
+                    self._select_tab("home")
+
+        for cid, spec in active_ext_tabs.items():
+            if cid in self._dynamic_tab_buttons:
+                continue
+            page = QWidget()
+            pl = QVBoxLayout(page)
+            pl.setContentsMargins(0, 0, 0, 0)
+            pl.setSpacing(12)
+            pl.addWidget(self._make_page_header(spec.title, f"Contributed by {spec.plugin_id}"))
+            if callable(spec.factory):
+                try:
+                    built = spec.factory(page)
+                    if isinstance(built, QWidget):
+                        pl.addWidget(built)
+                    else:
+                        lbl = QLabel(str(built))
+                        lbl.setObjectName("rowSubtitle")
+                        lbl.setWordWrap(True)
+                        pl.addWidget(lbl)
+                except Exception as exc:
+                    err = QLabel(f"UI contribution error: {exc}")
+                    err.setObjectName("modeBannerLabel")
+                    pl.addWidget(err)
+            pl.addStretch(1)
+            wrapped = self._wrap_scroll_page(page)
+            self._pages.addWidget(wrapped)
+            self._dynamic_tab_pages[cid] = wrapped
+
+            btn = SidebarNavButton(spec.icon or "❖", spec.title)
+            btn.clicked.connect(lambda _checked=False, k=cid: self._select_tab(k))
+            self._dynamic_nav_layout.addWidget(btn)
+            self._dynamic_tab_buttons[cid] = btn
+
+        # 3. Dynamically mount/unmount third-party dashboard_card contributions on Home
+        active_cards = {
+            c.contribution_id: c
+            for c in pm.get_ui_contributions("dashboard_card")
+            if c.plugin_id not in bundled_ids
+        }
+        for cid in list(self._dynamic_dashboard_cards.keys()):
+            if cid not in active_cards:
+                card = self._dynamic_dashboard_cards.pop(cid)
+                self._dynamic_cards_layout.removeWidget(card)
+                card.deleteLater()
+
+        for cid, spec in active_cards.items():
+            if cid in self._dynamic_dashboard_cards:
+                continue
+            card = QFrame()
+            card.setObjectName("dashCard")
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 10, 14, 10)
+            cl.setSpacing(4)
+            t = QLabel(f"{spec.icon or '❖'}  {spec.title}")
+            t.setObjectName("cardTitle")
+            cl.addWidget(t)
+            if callable(spec.factory):
+                try:
+                    built = spec.factory(card)
+                    if isinstance(built, QWidget):
+                        cl.addWidget(built)
+                    else:
+                        body = QLabel(str(built))
+                        body.setObjectName("cardSubtle")
+                        body.setWordWrap(True)
+                        cl.addWidget(body)
+                except Exception as exc:
+                    body = QLabel(f"Widget error: {exc}")
+                    body.setObjectName("cardSubtle")
+                    cl.addWidget(body)
+            self._dynamic_cards_layout.addWidget(card)
+            self._dynamic_dashboard_cards[cid] = card
+
+    # ------------------------------------------------------------------
+    # Tab 7: Themes Gallery (5 Live Switchable Themes incl. Olive & Soft Purple)
     # ------------------------------------------------------------------
 
     def _build_themes_page(self) -> QWidget:
@@ -1455,11 +1649,17 @@ class HandMprisWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _select_tab(self, tab_key: str) -> None:
-        if tab_key not in _TAB_ORDER:
+        if tab_key in _TAB_ORDER:
+            self._active_tab = tab_key
+            self._pages.setCurrentIndex(_TAB_ORDER.index(tab_key))
+        elif tab_key in self._dynamic_tab_pages:
+            self._active_tab = tab_key
+            self._pages.setCurrentWidget(self._dynamic_tab_pages[tab_key])
+        else:
             return
-        self._active_tab = tab_key
-        self._pages.setCurrentIndex(_TAB_ORDER.index(tab_key))
         for key, btn in self._nav_buttons.items():
+            btn.set_active(key == tab_key)
+        for key, btn in self._dynamic_tab_buttons.items():
             btn.set_active(key == tab_key)
 
     def _apply_theme(self, theme_key: str) -> None:
@@ -1478,6 +1678,8 @@ class HandMprisWindow(QMainWindow):
         for bar in self.findChildren(GestureActivityBar):
             bar.apply_theme(spec)
         self._media_card.apply_theme(spec)
+        if hasattr(self, "_plugin_manager_widget"):
+            self._plugin_manager_widget.apply_theme(spec)
 
         for key, card in self._theme_cards.items():
             card.set_selected(key == spec.key)
@@ -1727,6 +1929,9 @@ class HandMprisWindow(QMainWindow):
     def _apply_and_save_config(self) -> None:
         self._config.clamp()
         self._service.update_config(self._config)
+        self._sync_plugin_ui_contributions()
+        if hasattr(self, "_plugin_manager_widget"):
+            self._plugin_manager_widget.refresh()
         try:
             self._config.save(self._config_path)
         except OSError as exc:
@@ -2380,6 +2585,7 @@ class HandMprisWindow(QMainWindow):
             mouse_active_margin=self._config.mouse_active_margin,
             theme_key=self._config.ui_theme,
             show_overlay=self._config.show_tracking_overlay,
+            plugin_manager=self._service.plugin_manager,
         )
         with self._frame_lock:
             self._pending_rgb = rgb
@@ -2418,6 +2624,8 @@ class HandMprisWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         self._poll_timer.stop()
+        if hasattr(self, "_plugin_manager_widget"):
+            self._plugin_manager_widget.cleanup()
         self._service.shutdown()
         try:
             self._config.save(self._config_path)

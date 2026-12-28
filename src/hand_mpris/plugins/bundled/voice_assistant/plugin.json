@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "io.handmpris.voice-assistant",
+  "name": "Voice Assistant",
+  "version": "2.0.0",
+  "api_version": "1.0",
+  "description": "Multilingual 1-finger voice commands (offline 8-language Whisper or Google STT) for music, video, websites, web search, core media control, and 2-finger FILO tab closing.",
+  "author": "Hand-MPRIS",
+  "entrypoint": "voice_assistant.plugin:VoiceAssistantPlugin",
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "vision.landmarks.read",
+    "audio.microphone",
+    "media.playback.control",
+    "media.volume.control",
+    "browser.tabs.control",
+    "network.access"
+  ],
+  "dependencies": [],
+  "bundled": true,
+  "license": "MIT"
+}

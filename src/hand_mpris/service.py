@@ -1,4 +1,4 @@
-"""Background gesture-tracking service controller with hot camera & mode switching."""
+"""Background gesture-tracking service controller with shared vision pipeline & plugin host."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Union
+from typing import Any, Callable
 
 import numpy as np
 
@@ -19,21 +19,42 @@ from hand_mpris.gestures import (
     GestureType,
     HandPose,
 )
-from hand_mpris.mouse_controller import MouseInputController
-from hand_mpris.mouse_gestures import MouseGestureTracker, MouseSnapshot
 from hand_mpris.mpris import ActionResult, MprisController
-from hand_mpris.picture_mode import (
-    PictureCaptureController,
-    PictureSnapshot,
-    save_picture,
-)
 from hand_mpris.platform_info import trim_process_memory
+from hand_mpris.plugin_runtime.config_migration import (
+    BUNDLED_AIR_MOUSE_ID,
+    BUNDLED_PICTURE_CAPTURE_ID,
+    BUNDLED_VOICE_ASSISTANT_ID,
+)
+from hand_mpris.plugin_runtime.installer import default_external_plugins_dir
+from hand_mpris.plugin_runtime.manager import PluginManager
+from hand_mpris.plugin_runtime.vision_hub import build_vision_frame
+from hand_mpris.plugins.bundled import BUNDLED_PLUGINS_DIR
+from hand_mpris.tab_manager import ManagedTabManager
 from hand_mpris.tracker import HandFrame, HandTracker
-from hand_mpris.voice_search import VoiceSearchController, VoiceSearchResult
+from hand_mpris_sdk.capabilities import Capability
+from hand_mpris_sdk.events import (
+    TOPIC_ACTION_EXECUTED,
+    TOPIC_SERVICE_STATE_CHANGED,
+    PluginEvent,
+)
+from hand_mpris_sdk.models import (
+    CORE_MEDIA_MODE_ID,
+    ModeFrameResult,
+    PluginState,
+    VisionFrame,
+)
 
 logger = logging.getLogger(__name__)
 
-AnySnapshot = Union[GestureSnapshot, MouseSnapshot, PictureSnapshot]
+AnySnapshot = Any
+
+_LEGACY_MODE_TO_ID: dict[str, str] = {
+    "mpris": CORE_MEDIA_MODE_ID,
+    "mouse": BUNDLED_AIR_MOUSE_ID,
+    "picture": BUNDLED_PICTURE_CAPTURE_ID,
+}
+_ID_TO_LEGACY_MODE: dict[str, str] = {v: k for k, v in _LEGACY_MODE_TO_ID.items()}
 
 
 @dataclass(frozen=True)
@@ -54,8 +75,89 @@ class ServiceStatus:
     camera_format: str = ""
 
 
+class _CoreMediaAdapter:
+    """Routes plugin MediaControlService calls through GestureService's core media + Spotify fallback."""
+
+    def __init__(self, service: "GestureService") -> None:
+        self._service = service
+
+    def play(self, _preferred_player: str = "") -> ActionResult:
+        return self._service.trigger_media_action("play")
+
+    def pause(self, _preferred_player: str = "") -> ActionResult:
+        return self._service.trigger_media_action("pause")
+
+    def next_track(self, _preferred_player: str = "") -> ActionResult:
+        return self._service.trigger_media_action("next")
+
+    def previous_track(self, _preferred_player: str = "") -> ActionResult:
+        return self._service.trigger_media_action("previous")
+
+    def adjust_volume(
+        self,
+        delta_percent: int,
+        _preferred_player: str = "",
+        _fallback_system: bool = True,
+    ) -> ActionResult:
+        return self._service.trigger_volume_action(delta_percent)
+
+
+class _VoiceCompatProxy:
+    """Lightweight facade keeping legacy ``service._voice`` hooks working over the plugin & core bridge."""
+
+    def __init__(self, service: "GestureService") -> None:
+        self._service = service
+
+    @property
+    def tab_manager(self) -> ManagedTabManager:
+        return self._service.tab_manager
+
+    @property
+    def _tab_manager(self) -> ManagedTabManager:
+        return self._service._tab_manager
+
+    @_tab_manager.setter
+    def _tab_manager(self, value: ManagedTabManager) -> None:
+        self._service._tab_manager = value
+
+    @property
+    def is_extension_connected(self) -> bool:
+        return self._service.tab_manager.is_extension_connected
+
+    @property
+    def is_recording(self) -> bool:
+        inst = self._service._get_active_plugin_instance(BUNDLED_VOICE_ASSISTANT_ID)
+        return bool(getattr(inst, "is_recording", False)) if inst is not None else False
+
+    @property
+    def whisper_status(self) -> str:
+        inst = self._service._get_active_plugin_instance(BUNDLED_VOICE_ASSISTANT_ID)
+        return str(getattr(inst, "whisper_status", "Disabled")) if inst is not None else "Disabled"
+
+    def start_bridge(self) -> bool:
+        return self._service.tab_manager.start_bridge()
+
+    def stop_bridge(self) -> None:
+        self._service.tab_manager.stop()
+
+    def preload_whisper(self, model_size: str = "base") -> None:
+        inst = self._service._get_active_plugin_instance(BUNDLED_VOICE_ASSISTANT_ID)
+        if inst is not None and hasattr(inst, "preload_whisper"):
+            inst.preload_whisper(model_size)
+
+    def unload_whisper(self) -> None:
+        inst = self._service._get_active_plugin_instance(BUNDLED_VOICE_ASSISTANT_ID)
+        if inst is not None and hasattr(inst, "unload_whisper"):
+            inst.unload_whisper()
+
+    def cancel(self) -> None:
+        inst = self._service._get_active_plugin_instance(BUNDLED_VOICE_ASSISTANT_ID)
+        if inst is not None and hasattr(inst, "cancel_listening"):
+            inst.cancel_listening()
+
+
 class GestureService:
-    """Manages webcam capture, MediaPipe tracking, and MPRIS / Mouse / Picture dispatch."""
+    """Manages webcam capture, MediaPipe tracking, core media gestures, and the plugin runtime."""
 
     def __init__(
         self,
@@ -64,6 +166,8 @@ class GestureService:
         on_status: Callable[[ServiceStatus], None] | None = None,
         on_frame: Callable[[np.ndarray, HandFrame, AnySnapshot], None] | None = None,
         on_action: Callable[[GestureEvent | None, ActionResult], None] | None = None,
+        plugin_manager: PluginManager | None = None,
+        tab_manager: ManagedTabManager | None = None,
     ) -> None:
         self._config = config.clamp()
         self._mpris = mpris
@@ -83,13 +187,44 @@ class GestureService:
         self._tracker_lock = threading.Lock()
         self._tracker: HandTracker | None = None
 
+        # Core owns the localhost browser bridge directly so Spotify Web Connect
+        # fallback keeps working even when Voice Assistant plugin is disabled.
+        self._tab_manager = tab_manager or ManagedTabManager()
         self._recognizer = GestureRecognizer(self._config)
-        self._mouse_tracker = MouseGestureTracker(self._config)
-        self._mouse_input = MouseInputController()
-        self._picture = PictureCaptureController(self._config)
-
-        self._voice = VoiceSearchController()
         self._preview_enabled = self._config.show_preview
+
+        # Plugin runtime host: owns bundled + optional external plugins cleanly
+        self._owns_plugin_manager = plugin_manager is None
+        if plugin_manager is None:
+            self._plugin_manager = PluginManager(
+                bundled_dirs=[BUNDLED_PLUGINS_DIR],
+                external_dirs=[default_external_plugins_dir()],
+                media_controller=_CoreMediaAdapter(self),
+                tab_manager=self._tab_manager,
+            )
+            self._plugin_manager.discover()
+        else:
+            self._plugin_manager = plugin_manager
+
+        self._plugin_action_sub = self._plugin_manager.event_bus.subscribe(
+            TOPIC_ACTION_EXECUTED,
+            self._on_plugin_action_event,
+            owner_id="core.service",
+        )
+
+        # Backward-compatible facade for legacy callers/tests
+        self._voice = _VoiceCompatProxy(self)
+
+        # Sync initial bundled plugin enablement strictly from config (lazy: disabled plugins stay unloaded)
+        self._sync_bundled_plugins_from_config(self._config, service_running=False)
+
+    @property
+    def plugin_manager(self) -> PluginManager:
+        return self._plugin_manager
+
+    @property
+    def tab_manager(self) -> ManagedTabManager:
+        return self._tab_manager
 
     @property
     def is_running(self) -> bool:
@@ -102,22 +237,25 @@ class GestureService:
 
     @property
     def is_extension_connected(self) -> bool:
-        return self._voice.is_extension_connected
+        return self._tab_manager.is_extension_connected
 
     @property
     def extension_version(self) -> str:
-        return self._voice.tab_manager.extension_version
+        return self._tab_manager.extension_version
 
     @property
     def has_spotify_web_tab(self) -> bool:
-        return self._voice.tab_manager.has_spotify_web_tab
+        return self._tab_manager.has_spotify_web_tab
 
     @property
     def mouse_backend_label(self) -> str:
-        return self._mouse_input.backend_label
+        inst = self._get_active_plugin_instance(BUNDLED_AIR_MOUSE_ID)
+        if inst is not None and hasattr(inst, "backend_label"):
+            return str(inst.backend_label)
+        return "Inactive"
 
     def ensure_bridge_started(self) -> bool:
-        """Ensure the localhost browser extension bridge is running."""
+        """Ensure the core localhost browser extension bridge is running."""
         return self._voice.start_bridge()
 
     @property
@@ -128,10 +266,130 @@ class GestureService:
         with self._lock:
             self._preview_enabled = bool(enabled)
 
+    def _get_active_plugin_instance(self, plugin_id: str) -> Any | None:
+        rec = self._plugin_manager.get_plugin(plugin_id)
+        if rec is not None and rec.state == PluginState.ACTIVE:
+            return rec.instance
+        return None
+
+    def _build_bundled_plugin_configs(self, cfg: AppConfig) -> dict[str, dict[str, Any]]:
+        return {
+            BUNDLED_PICTURE_CAPTURE_ID: {
+                "countdown_sec": cfg.picture_countdown_sec,
+                "date_format": cfg.picture_date_format,
+                "pose_responsiveness": cfg.pose_responsiveness,
+                "open_close_window_sec": cfg.open_close_window_sec,
+            },
+            BUNDLED_AIR_MOUSE_ID: {
+                "primary_hand": cfg.mouse_primary_hand,
+                "tracking_mode": cfg.mouse_tracking_mode,
+                "sensitivity": cfg.mouse_sensitivity,
+                "smoothing": cfg.mouse_smoothing,
+                "pinch_sensitivity": cfg.mouse_pinch_sensitivity,
+                "active_margin": cfg.mouse_active_margin,
+                "drag_enabled": cfg.mouse_drag_enabled,
+                "frame_width": cfg.frame_width,
+                "frame_height": cfg.frame_height,
+            },
+            BUNDLED_VOICE_ASSISTANT_ID: {
+                "browser": cfg.voice_browser,
+                "language": cfg.voice_language,
+                "auto_language": cfg.voice_auto_language,
+                "whisper_model": cfg.voice_whisper_model,
+                "default_music_service": cfg.voice_default_music_service,
+                "search_engine": cfg.voice_search_engine,
+                "site_shortcuts": dict(cfg.voice_site_shortcuts),
+                "volume_step_percent": cfg.volume_step_percent,
+                "circular_volume": cfg.experimental_circular_volume,
+                "pose_debounce_frames": cfg.pose_debounce_frames,
+            },
+        }
+
+    def _sync_bundled_plugins_from_config(
+        self,
+        cfg: AppConfig,
+        *,
+        service_running: bool,
+    ) -> None:
+        """Align bundled plugin states & exclusive interaction mode with AppConfig."""
+        pm = self._plugin_manager
+        plugin_cfgs = self._build_bundled_plugin_configs(cfg)
+
+        for pid, pcfg in plugin_cfgs.items():
+            if pm.get_plugin(pid) is not None:
+                try:
+                    pm.update_plugin_config(pid, pcfg)
+                except Exception as exc:
+                    logger.warning("Failed updating config for plugin '%s': %s", pid, exc)
+
+        # 1. Exclusive interaction mode plugin activation / deactivation
+        target_mode = _LEGACY_MODE_TO_ID.get(cfg.app_mode, cfg.app_mode)
+        if target_mode == BUNDLED_AIR_MOUSE_ID and pm.get_plugin(BUNDLED_AIR_MOUSE_ID) is not None:
+            pm.activate(BUNDLED_AIR_MOUSE_ID)
+            if pm.mode_manager.has_mode(BUNDLED_AIR_MOUSE_ID):
+                pm.mode_manager.switch_mode(BUNDLED_AIR_MOUSE_ID)
+            if pm.get_plugin(BUNDLED_PICTURE_CAPTURE_ID) is not None:
+                pic_rec = pm.get_plugin(BUNDLED_PICTURE_CAPTURE_ID)
+                if pic_rec is not None and pic_rec.state == PluginState.ACTIVE:
+                    pm.disable(BUNDLED_PICTURE_CAPTURE_ID)
+        elif (
+            target_mode == BUNDLED_PICTURE_CAPTURE_ID
+            and pm.get_plugin(BUNDLED_PICTURE_CAPTURE_ID) is not None
+        ):
+            pm.activate(BUNDLED_PICTURE_CAPTURE_ID)
+            if pm.mode_manager.has_mode(BUNDLED_PICTURE_CAPTURE_ID):
+                pm.mode_manager.switch_mode(BUNDLED_PICTURE_CAPTURE_ID)
+            if pm.get_plugin(BUNDLED_AIR_MOUSE_ID) is not None:
+                mouse_rec = pm.get_plugin(BUNDLED_AIR_MOUSE_ID)
+                if mouse_rec is not None and mouse_rec.state == PluginState.ACTIVE:
+                    pm.disable(BUNDLED_AIR_MOUSE_ID)
+        elif target_mode != CORE_MEDIA_MODE_ID and pm.mode_manager.has_mode(target_mode):
+            pm.mode_manager.switch_mode(target_mode)
+        else:
+            if pm.mode_manager.active_mode_id != CORE_MEDIA_MODE_ID:
+                pm.mode_manager.switch_mode(CORE_MEDIA_MODE_ID)
+            for optional_mode_pid in (BUNDLED_AIR_MOUSE_ID, BUNDLED_PICTURE_CAPTURE_ID):
+                rec = pm.get_plugin(optional_mode_pid)
+                if rec is not None and rec.state == PluginState.ACTIVE:
+                    pm.disable(optional_mode_pid)
+
+        # 2. Voice Assistant background plugin activation / deactivation
+        voice_rec = pm.get_plugin(BUNDLED_VOICE_ASSISTANT_ID)
+        if voice_rec is not None:
+            if cfg.app_mode == "mpris" and cfg.experimental_voice_search:
+                if voice_rec.state != PluginState.ACTIVE:
+                    pm.activate(BUNDLED_VOICE_ASSISTANT_ID)
+            else:
+                if voice_rec.state == PluginState.ACTIVE:
+                    pm.disable(BUNDLED_VOICE_ASSISTANT_ID)
+
+        # 3. Whisper preload/unload policy (only load while service is actively running)
+        if cfg.app_mode == "mpris" and cfg.experimental_voice_search:
+            self._voice.start_bridge()
+            if service_running and cfg.voice_auto_language:
+                self._voice.preload_whisper(cfg.voice_whisper_model)
+            else:
+                self._voice.unload_whisper()
+        else:
+            if self._voice.is_recording:
+                self._voice.cancel()
+            self._voice.unload_whisper()
+
+    def _on_plugin_action_event(self, event: PluginEvent) -> None:
+        payload = event.payload
+        res = ActionResult(
+            ok=bool(payload.get("ok", True)),
+            action=str(payload.get("action", "plugin_action")),
+            player_name=str(payload.get("target", "")),
+            detail=str(payload.get("detail", "")),
+            volume_backend=str(payload.get("volume_backend", "")),
+            volume_level=payload.get("volume_level"),
+        )
+        self._emit_action(None, res)
+
     def update_config(self, config: AppConfig) -> None:
-        """Apply updated settings live; hot-switch camera or mode seamlessly."""
+        """Apply updated settings live; hot-switch camera, mode, or plugin state seamlessly."""
         new_cfg = config.clamp()
-        close_mouse = False
         with self._lock:
             cam_changed = (
                 new_cfg.camera_device != self._config.camera_device
@@ -144,56 +402,39 @@ class GestureService:
             self._config = new_cfg
             self._preview_enabled = new_cfg.show_preview
 
-            self._recognizer.update_config(new_cfg)
-            self._mouse_tracker.update_config(new_cfg)
-            self._picture.update_config(new_cfg)
-
+            # Core GestureRecognizer only handles core media gestures when Voice plugin is active
+            core_rec_cfg = self._core_recognizer_config(new_cfg)
+            self._recognizer.update_config(core_rec_cfg)
             if mode_changed:
                 self._recognizer.reset()
-                self._mouse_tracker.reset()
-                self._picture.reset()
-                if new_cfg.app_mode != "mpris" and self._voice.is_recording:
-                    self._voice.cancel()
-                if new_cfg.app_mode != "mouse":
-                    close_mouse = True
 
             service_running = self._active and not self._stop_event.is_set()
-            if new_cfg.app_mode == "mpris" and new_cfg.experimental_voice_search:
-                self._voice.start_bridge()
-                if service_running and new_cfg.voice_auto_language:
-                    self._voice.preload_whisper(new_cfg.voice_whisper_model)
-                else:
-                    self._voice.unload_whisper()
-            else:
-                if self._voice.is_recording:
-                    self._voice.cancel()
-                self._voice.unload_whisper()
-
             if cam_changed and service_running:
                 self._reopen_camera_event.set()
 
-        if close_mouse:
-            self._mouse_input.close()
+        self._sync_bundled_plugins_from_config(new_cfg, service_running=service_running)
+
+    def _core_recognizer_config(self, cfg: AppConfig) -> AppConfig:
+        """Return config view for core GestureRecognizer with voice triggers delegated to plugin."""
+        if self._plugin_manager.get_plugin(BUNDLED_VOICE_ASSISTANT_ID) is not None:
+            # Voice Assistant plugin handles 1-finger/2-finger gestures via VisionPipelineHub
+            copy = AppConfig(**cfg.__dict__)
+            copy.experimental_voice_search = False
+            return copy.clamp()
+        return cfg
 
     def start(self) -> None:
         with self._lock:
             if self._active:
                 return
             self._active = True
-            self._voice.start_bridge()
-            if (
-                self._config.app_mode == "mpris"
-                and self._config.experimental_voice_search
-                and self._config.voice_auto_language
-            ):
-                self._voice.preload_whisper(self._config.voice_whisper_model)
+            cfg = self._config
             self._stop_event.clear()
             self._shutdown_event.clear()
             self._session_done.clear()
             self._reopen_camera_event.clear()
+            self._recognizer.update_config(self._core_recognizer_config(cfg))
             self._recognizer.reset()
-            self._mouse_tracker.reset()
-            self._picture.reset()
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(
                     target=self._worker_loop,
@@ -203,6 +444,18 @@ class GestureService:
                 self._thread.start()
             self._run_event.set()
 
+        self._voice.start_bridge()
+        self._plugin_manager.mode_manager.reset_active_mode()
+        self._plugin_manager.event_bus.publish(
+            TOPIC_SERVICE_STATE_CHANGED, {"running": True}, source="core.service"
+        )
+        if (
+            cfg.app_mode == "mpris"
+            and cfg.experimental_voice_search
+            and cfg.voice_auto_language
+        ):
+            self._voice.preload_whisper(cfg.voice_whisper_model)
+
     def stop(self) -> None:
         with self._lock:
             was_active = self._active
@@ -210,16 +463,29 @@ class GestureService:
             self._active = False
             self._stop_event.set()
             self._run_event.clear()
+
         self._voice.cancel()
         self._voice.unload_whisper()
+        self._plugin_manager.event_bus.publish(
+            TOPIC_SERVICE_STATE_CHANGED, {"running": False}, source="core.service"
+        )
         if was_active:
             self._session_done.wait(timeout=3.0)
-        self._mouse_input.close()
+
+        # Ensure active plugin mode releases held hardware/input states on service stop
+        active_mode = self._plugin_manager.mode_manager.active_mode_id
+        if active_mode != CORE_MEDIA_MODE_ID:
+            handler = self._plugin_manager.mode_manager.active_handler
+            try:
+                handler.on_exit()
+            except Exception:
+                logger.exception("Error releasing active mode '%s' on stop", active_mode)
+
         trim_process_memory()
         self._emit_status(ServiceStatus(running=False, state="Stopped", app_mode=mode))
 
     def shutdown(self) -> None:
-        """Stop tracking and shut down the persistent worker, tracker, bridge, mouse & Whisper."""
+        """Stop tracking and shut down the persistent worker, tracker, bridge & all plugins."""
         self.stop()
         with self._lock:
             self._shutdown_event.set()
@@ -234,7 +500,13 @@ class GestureService:
             self._tracker = None
         if tracker is not None:
             tracker.close()
-        self._mouse_input.close()
+
+        self._plugin_action_sub.unsubscribe()
+        if self._owns_plugin_manager or hasattr(self._plugin_manager, "shutdown_all"):
+            try:
+                self._plugin_manager.shutdown_all()
+            except Exception as exc:
+                logger.warning("PluginManager shutdown error: %s", exc)
         self._voice.stop_bridge()
         self._voice.unload_whisper()
         trim_process_memory()
@@ -260,15 +532,27 @@ class GestureService:
                 logger.debug("on_action callback failed: %s", exc)
 
     def trigger_media_action(self, action: str) -> ActionResult:
-        """Manually trigger play/pause/next/previous using MPRIS + Spotify Web fallback."""
+        """Manually trigger play/pause/next/previous using MPRIS + core Spotify Web fallback."""
         with self._lock:
             cfg = self._config
         result = self._dispatch_playback_action(action, cfg)
         self._emit_action(None, result)
         return result
 
+    def trigger_volume_action(self, delta_percent: int) -> ActionResult:
+        """Trigger core media/system volume adjustment."""
+        with self._lock:
+            cfg = self._config
+        result = self._mpris.adjust_volume(
+            int(delta_percent),
+            cfg.preferred_player,
+            cfg.fallback_system_volume,
+        )
+        self._emit_action(None, result)
+        return result
+
     def _dispatch_playback_action(self, action: str, cfg: AppConfig) -> ActionResult:
-        """Dispatch Play/Pause/Next/Previous to MPRIS2, falling back to Spotify Web extension."""
+        """Dispatch Play/Pause/Next/Previous to MPRIS2/GSMTC, falling back to core Spotify Web bridge."""
         if action == "play":
             result = self._mpris.play(cfg.preferred_player)
         elif action == "pause":
@@ -283,8 +567,7 @@ class GestureService:
         if result.ok:
             return result
 
-        # Fallback: when Spotify Connect streams to another device, browsers unregister
-        # their D-Bus MPRIS2 player; control the open.spotify.com tab via our extension!
+        # Core Spotify Web Connect fallback — works even when Voice Assistant plugin is disabled!
         no_mpris_player = not result.player_name
         allows_spotify = (
             not cfg.preferred_player
@@ -292,8 +575,8 @@ class GestureService:
             or "chrom" in cfg.preferred_player.lower()
             or "firefox" in cfg.preferred_player.lower()
         )
-        if no_mpris_player and allows_spotify and self._voice.is_extension_connected:
-            ext_res = self._voice.tab_manager.send_media_command(action)
+        if no_mpris_player and allows_spotify and self._tab_manager.is_extension_connected:
+            ext_res = self._tab_manager.send_media_command(action)
             if ext_res.ok:
                 return ActionResult(True, action, "Spotify Web", ext_res.detail)
 
@@ -321,89 +604,6 @@ class GestureService:
                     cfg.preferred_player,
                     cfg.fallback_system_volume,
                 )
-            elif event.gesture == GestureType.VOICE_START:
-                ok, msg = self._voice.start_listening()
-                result = ActionResult(
-                    ok,
-                    "voice_start",
-                    "Microphone",
-                    "Listening… speak & close finger" if ok else msg,
-                )
-            elif event.gesture == GestureType.VOICE_STOP:
-                result = ActionResult(
-                    True,
-                    "voice_stop",
-                    "Voice Assistant",
-                    "Processing speech…",
-                )
-
-                def _on_voice_progress(msg: str) -> None:
-                    self._emit_action(
-                        event,
-                        ActionResult(True, "voice_search", "Voice Assistant", msg),
-                    )
-
-                def _on_voice_done(vres: VoiceSearchResult) -> None:
-                    logger.info("Voice search result: %s", vres.detail)
-                    self._emit_action(
-                        event,
-                        ActionResult(
-                            vres.ok,
-                            "voice_search",
-                            vres.browser_used or "Voice Assistant",
-                            vres.detail,
-                        ),
-                    )
-
-                def _dispatch_voice_mpris(action: str) -> ActionResult:
-                    if action in ("play", "pause", "next", "previous"):
-                        return self._dispatch_playback_action(action, cfg)
-                    if action == "volume_up":
-                        return self._mpris.adjust_volume(
-                            +cfg.volume_step_percent,
-                            cfg.preferred_player,
-                            cfg.fallback_system_volume,
-                        )
-                    if action == "volume_down":
-                        return self._mpris.adjust_volume(
-                            -cfg.volume_step_percent,
-                            cfg.preferred_player,
-                            cfg.fallback_system_volume,
-                        )
-                    return ActionResult(False, action, "", f"Unknown media action: {action}")
-
-                self._voice.stop_and_search_async(
-                    browser_cmd=cfg.voice_browser,
-                    language=cfg.voice_language,
-                    auto_language=cfg.voice_auto_language,
-                    whisper_model=cfg.voice_whisper_model,
-                    default_music_service=cfg.voice_default_music_service,
-                    search_engine=cfg.voice_search_engine,
-                    custom_site_shortcuts=cfg.voice_site_shortcuts,
-                    on_media_command=_dispatch_voice_mpris,
-                    on_status=_on_voice_progress,
-                    on_complete=_on_voice_done,
-                )
-            elif event.gesture == GestureType.VOICE_CLOSE_TAB:
-                def _close_worker() -> None:
-                    tab_res = self._voice.close_last_tab()
-                    logger.info("Close app tab -> %s (%s)", tab_res.status, tab_res.detail)
-                    self._emit_action(
-                        event,
-                        ActionResult(
-                            tab_res.ok,
-                            "voice_close_tab",
-                            "Browser",
-                            tab_res.detail,
-                        ),
-                    )
-
-                threading.Thread(
-                    target=_close_worker,
-                    name="hand-mpris-close-tab",
-                    daemon=True,
-                ).start()
-                return
             else:
                 return
         except Exception as exc:
@@ -432,6 +632,47 @@ class GestureService:
             if self._tracker is None:
                 self._tracker = HandTracker()
             return self._tracker
+
+    def _build_frame_for_mode(
+        self,
+        hand_frame: HandFrame,
+        bgr_frame: np.ndarray,
+        cfg: AppConfig,
+        *,
+        plugin_id: str,
+    ) -> VisionFrame:
+        base = build_vision_frame(hand_frame, mirrored=cfg.mirror_video, raw_frame=bgr_frame)
+        if self._plugin_manager.permissions.has_capability(
+            plugin_id, Capability.CAMERA_FRAMES_READ
+        ):
+            return VisionFrame(
+                timestamp=base.timestamp,
+                hands=base.hands,
+                pose_hint=base.pose_hint,
+                mirrored=base.mirrored,
+                frame_width=base.frame_width,
+                frame_height=base.frame_height,
+                raw_frame=bgr_frame,
+            )
+        return base
+
+    def _publish_plugin_vision_frame(
+        self,
+        hand_frame: HandFrame,
+        bgr_frame: np.ndarray,
+        cfg: AppConfig,
+        vframe: VisionFrame | None = None,
+    ) -> None:
+        """Feed background plugin vision subscribers without copying pixels unless authorized."""
+        vision_hub = self._plugin_manager.vision_hub
+        if vision_hub.subscriber_count <= 0:
+            return
+        frame_to_send = vframe or build_vision_frame(
+            hand_frame,
+            mirrored=cfg.mirror_video,
+            raw_frame=bgr_frame,
+        )
+        vision_hub.publish_frame(frame_to_send, raw_frame=bgr_frame)
 
     def _worker_loop(self) -> None:
         """Persistent daemon worker reusing one OS thread & glibc arena across start/stop cycles."""
@@ -474,7 +715,6 @@ class GestureService:
             last_status_emit = 0.0
 
             while not self._stop_event.is_set():
-                # Handle live camera source switch
                 if self._reopen_camera_event.is_set():
                     self._reopen_camera_event.clear()
                     with self._lock:
@@ -485,8 +725,7 @@ class GestureService:
                     if camera is not None:
                         camera.release()
                     self._recognizer.reset()
-                    self._mouse_tracker.reset()
-                    self._picture.reset()
+                    self._plugin_manager.mode_manager.reset_active_mode()
                     camera = self._open_camera_from_config()
                     active_cam = camera.active_device_path
                     active_fmt = camera.active_pixel_format
@@ -514,62 +753,49 @@ class GestureService:
                     frame, timestamp=loop_start, mirrored=cfg.mirror_video
                 )
 
-                mode = cfg.app_mode
-                snapshot: AnySnapshot
+                mode_mgr = self._plugin_manager.mode_manager
+                active_mode_id = mode_mgr.active_mode_id
+                snapshot: AnySnapshot = None
+                mode_result: ModeFrameResult | None = None
 
-                if mode == "mouse":
-                    self._mouse_input.ensure_open(cfg.mouse_tracking_mode)
-                    with self._lock:
-                        m_snap = self._mouse_tracker.update(hand_frame)
-                    snapshot = m_snap
-                    for mev in m_snap.events:
-                        emitted, desc = self._mouse_input.dispatch(mev)
-                        if emitted and desc:
-                            self._emit_action(
-                                None,
-                                ActionResult(True, mev.event_type.value, "Mouse", desc),
-                            )
-                elif mode == "picture":
-                    if self._mouse_input.is_ready:
-                        self._mouse_input.close()
-                    with self._lock:
-                        p_snap = self._picture.update(hand_frame)
-                    snapshot = p_snap
-                    if p_snap.trigger_capture:
-                        try:
-                            saved = save_picture(
-                                frame,
-                                date_format=cfg.picture_date_format,
-                            )
-                            logger.info("Saved picture to %s", saved)
-                            self._emit_action(
-                                None,
-                                ActionResult(
-                                    True,
-                                    "picture_capture",
-                                    "Camera",
-                                    f"Saved {saved.name}",
-                                ),
-                            )
-                        except Exception as exc:
-                            logger.exception("Failed to save captured picture")
-                            self._emit_action(
-                                None,
-                                ActionResult(
-                                    False,
-                                    "picture_capture",
-                                    "Camera",
-                                    f"Save failed: {exc}",
-                                ),
-                            )
+                if active_mode_id == CORE_MEDIA_MODE_ID:
+                    # Feed passive background plugins (e.g., Voice Assistant, Telemetry) first
+                    # so active voice capture can suppress conflicting core Open->Close Pause.
+                    self._publish_plugin_vision_frame(hand_frame, frame, cfg)
+
+                    if self._plugin_manager.is_core_gesture_suppressed:
+                        with self._lock:
+                            self._recognizer.reset()
+                        snapshot = GestureSnapshot(
+                            pose=HandPose.ONE_FINGER if self._voice.is_recording else HandPose.NONE,
+                            raw_pose=HandPose.NONE,
+                            palm_center=None,
+                            palm_size=0.0,
+                            trail=(),
+                            events=(),
+                        )
+                    else:
+                        with self._lock:
+                            g_snap = self._recognizer.update(hand_frame)
+                        snapshot = g_snap
+                        for event in g_snap.events:
+                            self._dispatch_event(event, cfg)
                 else:
-                    if self._mouse_input.is_ready:
-                        self._mouse_input.close()
-                    with self._lock:
-                        g_snap = self._recognizer.update(hand_frame)
-                    snapshot = g_snap
-                    for event in g_snap.events:
-                        self._dispatch_event(event, cfg)
+                    # Dynamic exclusive interaction mode (Air-Mouse, Picture Capture, or 3rd-party!)
+                    handler = mode_mgr.active_handler
+                    vframe = self._build_frame_for_mode(
+                        hand_frame,
+                        frame,
+                        cfg,
+                        plugin_id=handler.mode_spec.plugin_id,
+                    )
+                    raw_out = mode_mgr.dispatch_vision_frame(vframe)
+                    if isinstance(raw_out, ModeFrameResult):
+                        mode_result = raw_out
+                        snapshot = raw_out.snapshot
+                    else:
+                        snapshot = raw_out
+                    self._publish_plugin_vision_frame(hand_frame, frame, cfg, vframe=vframe)
 
                 fps_counter += 1
                 elapsed = loop_start - fps_window_start
@@ -578,7 +804,7 @@ class GestureService:
                     fps_counter = 0
                     fps_window_start = loop_start
 
-                if preview and self._on_frame is not None:
+                if preview and self._on_frame is not None and snapshot is not None:
                     try:
                         self._on_frame(frame, hand_frame, snapshot)
                     except Exception as exc:
@@ -586,37 +812,24 @@ class GestureService:
 
                 if (loop_start - last_status_emit) >= 0.16:
                     last_status_emit = loop_start
-                    if mode == "mouse" and isinstance(snapshot, MouseSnapshot):
+                    legacy_mode = _ID_TO_LEGACY_MODE.get(active_mode_id, active_mode_id)
+                    if mode_result is not None:
+                        raw_pose = getattr(snapshot, "pose", HandPose.NONE)
+                        try:
+                            hp = HandPose(raw_pose.value) if hasattr(raw_pose, "value") else HandPose.NONE
+                        except ValueError:
+                            hp = HandPose.NONE
                         self._emit_status(
                             ServiceStatus(
                                 running=True,
-                                state="Active",
+                                state=mode_result.state,
                                 camera_path=active_cam,
                                 fps=measured_fps,
-                                app_mode="mouse",
-                                pose_label=snapshot.pose_label,
-                                mouse_backend=self._mouse_input.backend_label,
-                                hand_confidence=hand_frame.confidence,
-                                handedness=hand_frame.handedness,
-                                camera_format=active_fmt,
-                            )
-                        )
-                    elif mode == "picture" and isinstance(snapshot, PictureSnapshot):
-                        st = "Countdown" if snapshot.counting_down else "Active"
-                        self._emit_status(
-                            ServiceStatus(
-                                running=True,
-                                state=st,
-                                camera_path=active_cam,
-                                fps=measured_fps,
-                                hand_pose=snapshot.pose,
-                                app_mode="picture",
-                                pose_label=(
-                                    f"Timer {snapshot.remaining_sec:.1f}s"
-                                    if snapshot.counting_down
-                                    else snapshot.pose.value
-                                ),
-                                countdown_sec=snapshot.remaining_sec,
+                                hand_pose=hp,
+                                app_mode=legacy_mode,
+                                pose_label=mode_result.pose_label,
+                                countdown_sec=mode_result.countdown_sec,
+                                mouse_backend=str(mode_result.status_extra.get("mouse_backend", "")),
                                 hand_confidence=hand_frame.confidence,
                                 handedness=hand_frame.handedness,
                                 camera_format=active_fmt,
@@ -640,7 +853,6 @@ class GestureService:
                             )
                         )
 
-                # Pace frame rate softly to keep CPU usage gentle
                 frame_budget = 1.0 / max(10, cfg.target_fps)
                 remaining = frame_budget - (time.monotonic() - loop_start)
                 if remaining > 0.002:
@@ -656,7 +868,12 @@ class GestureService:
         finally:
             self._voice.cancel()
             self._voice.unload_whisper()
-            self._mouse_input.close()
+            active_mode = self._plugin_manager.mode_manager.active_mode_id
+            if active_mode != CORE_MEDIA_MODE_ID:
+                try:
+                    self._plugin_manager.mode_manager.active_handler.on_exit()
+                except Exception:
+                    pass
             if camera is not None:
                 camera.release()
                 camera = None
