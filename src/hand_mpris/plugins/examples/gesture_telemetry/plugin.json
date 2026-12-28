@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "io.handmpris.example.gesture-telemetry",
+  "name": "Gesture Telemetry (Example)",
+  "version": "1.0.0",
+  "api_version": "1.0",
+  "description": "Minimal reference plugin demonstrating Hand-MPRIS SDK contracts: vision subscription, discrete events, dynamic interaction mode, actions, UI contribution, and deterministic cleanup.",
+  "author": "Hand-MPRIS",
+  "entrypoint": "gesture_telemetry.plugin:GestureTelemetryPlugin",
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "vision.landmarks.read"
+  ],
+  "dependencies": [],
+  "bundled": false,
+  "license": "MIT"
+}

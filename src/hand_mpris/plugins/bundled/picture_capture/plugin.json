@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "io.handmpris.picture-capture",
+  "name": "Picture Capture",
+  "version": "2.0.0",
+  "api_version": "1.0",
+  "description": "Hands-free webcam photo countdown triggered by an Open to Closed hand gesture, saved by date into your Pictures folder.",
+  "author": "Hand-MPRIS",
+  "entrypoint": "picture_capture.plugin:PictureCapturePlugin",
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "vision.landmarks.read",
+    "camera.frames.read",
+    "filesystem.pictures.write"
+  ],
+  "dependencies": [],
+  "bundled": true,
+  "license": "MIT"
+}

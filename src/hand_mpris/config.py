@@ -204,12 +204,32 @@ class AppConfig:
         return max(2, min(6, int(frames)))
 
     def save(self, path: Path | None = None) -> Path:
+        import tempfile
+
         target = path or default_config_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         self.clamp()
-        with target.open("w", encoding="utf-8") as fh:
-            json.dump(asdict(self), fh, indent=2)
-        return target
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(asdict(self), fh, indent=2)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, target)
+            return target
+        except Exception:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            raise
 
     @classmethod
     def load(cls, path: Path | None = None) -> "AppConfig":
@@ -223,6 +243,11 @@ class AppConfig:
             return cls().clamp()
         if not isinstance(raw, dict):
             return cls().clamp()
+        # Support reading v2.0 structured config files transparently
+        if raw.get("schema_version") == 2 and isinstance(raw.get("core"), dict):
+            from hand_mpris.plugin_runtime.config_migration import VersionedConfig
+
+            return VersionedConfig.from_dict(raw).to_legacy_app_config()
         valid_names = {f.name for f in fields(cls)}
         filtered = {k: v for k, v in raw.items() if k in valid_names}
         try:

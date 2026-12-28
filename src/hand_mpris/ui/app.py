@@ -43,6 +43,10 @@ def run_gui(
     config = AppConfig.load(config_path)
     if mode_override in ("mpris", "mouse", "picture"):
         config.app_mode = mode_override
+    elif mode_override == "io.handmpris.air-mouse":
+        config.app_mode = "mouse"
+    elif mode_override == "io.handmpris.picture-capture":
+        config.app_mode = "picture"
 
     app.setStyleSheet(build_stylesheet(config.ui_theme))
 

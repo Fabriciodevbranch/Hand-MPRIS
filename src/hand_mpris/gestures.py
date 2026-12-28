@@ -17,10 +17,18 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from hand_mpris.config import AppConfig
-from hand_mpris.tracker import HandFrame
+from hand_mpris_sdk.geometry import (
+    BasicHandPose,
+    classify_basic_hand_pose,
+    compute_palm_metrics,
+    dist2d as _dist2d,
+)
+
+if TYPE_CHECKING:
+    from hand_mpris.tracker import HandFrame
 
 
 class HandPose(str, Enum):
@@ -78,106 +86,13 @@ class GestureSnapshot:
     circle_trail: tuple[tuple[float, float], ...] = ()
 
 
-# Finger landmark index tuples: (MCP, PIP, TIP)
-_FINGER_INDICES: tuple[tuple[int, int, int], ...] = (
-    (5, 6, 8),    # Index
-    (9, 10, 12),  # Middle
-    (13, 14, 16), # Ring
-    (17, 18, 20), # Pinky
-)
-_PALM_INDICES: tuple[int, ...] = (0, 5, 9, 13, 17)
-
-
-def _dist2d(a: Sequence[float], b: Sequence[float]) -> float:
-    return math.hypot(a[0] - b[0], a[1] - b[1])
-
-
-def compute_palm_metrics(
-    landmarks: Sequence[Sequence[float]],
-) -> tuple[tuple[float, float], float]:
-    """Return ((cx, cy), palm_size) from 21 hand landmarks."""
-    cx = sum(landmarks[i][0] for i in _PALM_INDICES) / len(_PALM_INDICES)
-    cy = sum(landmarks[i][1] for i in _PALM_INDICES) / len(_PALM_INDICES)
-    palm_size = max(_dist2d(landmarks[0], landmarks[9]), 1e-4)
-    return (cx, cy), palm_size
-
-
 def classify_hand_pose(
     landmarks: Sequence[Sequence[float]],
     detect_index_point: bool = False,
 ) -> HandPose:
-    """Scale-invariant classification of hand landmarks into hand poses.
-
-    When ``detect_index_point`` is True, distinguishes an index finger pointing
-    toward the screen/camera (``HandPose.INDEX_POINT``) for circular volume
-    control from an upright one-finger raise (``HandPose.ONE_FINGER``) used by
-    the Voice Assistant.
-    """
-    if len(landmarks) < 21:
-        return HandPose.NONE
-
-    wrist = landmarks[0]
-    palm_size = max(_dist2d(wrist, landmarks[9]), 1e-4)
-
-    finger_states: list[str] = []  # "extended", "curled", or "mid"
-    for mcp_i, pip_i, tip_i in _FINGER_INDICES:
-        mcp = landmarks[mcp_i]
-        pip = landmarks[pip_i]
-        tip = landmarks[tip_i]
-
-        d_tip_wrist = _dist2d(tip, wrist)
-        d_pip_wrist = _dist2d(pip, wrist)
-        d_mcp_wrist = _dist2d(mcp, wrist)
-        d_tip_mcp_norm = _dist2d(tip, mcp) / palm_size
-
-        if d_tip_wrist > d_pip_wrist * 1.12 and d_tip_mcp_norm > 0.45:
-            finger_states.append("extended")
-        elif (
-            d_tip_wrist < d_pip_wrist * 1.02
-            or d_tip_mcp_norm < 0.35
-            or d_tip_wrist < d_mcp_wrist * 1.15
-        ):
-            finger_states.append("curled")
-        else:
-            finger_states.append("mid")
-
-    extended = finger_states.count("extended")
-    curled = finger_states.count("curled")
-
-    if detect_index_point:
-        other_states = finger_states[1:]  # middle, ring, pinky
-        other_extended = other_states.count("extended")
-        other_curled = other_states.count("curled")
-        if other_extended == 0 and other_curled >= 2:
-            index_mcp = landmarks[5]
-            index_tip = landmarks[8]
-            mcp_z = index_mcp[2] if len(index_mcp) > 2 else 0.0
-            tip_z = index_tip[2] if len(index_tip) > 2 else 0.0
-            # MediaPipe z is negative toward the camera; positive ratio = pointing at screen
-            z_forward_ratio = (mcp_z - tip_z) / palm_size
-            upward_ratio = (index_mcp[1] - index_tip[1]) / palm_size
-
-            index_extended = finger_states[0] == "extended"
-            index_not_curled = finger_states[0] != "curled"
-
-            # Clearly pointing toward the camera/screen (even when 2D foreshortened)
-            if z_forward_ratio > 0.25 and (
-                index_not_curled or _dist2d(index_tip, wrist) > _dist2d(index_mcp, wrist) * 0.85
-            ):
-                return HandPose.INDEX_POINT
-            # Index extended non-upright (e.g., angled toward screen/side)
-            if index_extended and upward_ratio < 0.45:
-                return HandPose.INDEX_POINT
-
-    if extended >= 3 and curled == 0:
-        return HandPose.OPEN
-    if curled >= 3 and extended == 0:
-        return HandPose.CLOSED
-    if extended == 1 and curled == 3:
-        return HandPose.ONE_FINGER
-    if extended == 2 and curled == 2:
-        return HandPose.TWO_FINGERS
-    return HandPose.UNKNOWN
+    """Scale-invariant classification of hand landmarks into hand poses."""
+    basic = classify_basic_hand_pose(landmarks, detect_index_point=detect_index_point)
+    return HandPose(basic.value)
 
 
 class GestureRecognizer:

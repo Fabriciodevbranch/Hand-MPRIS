@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "io.handmpris.air-mouse",
+  "name": "Air-Mouse",
+  "version": "2.0.0",
+  "api_version": "1.0",
+  "description": "Control the desktop pointer using hand gestures, pinch clicks, hold-to-drag, and dual-hand 2D X/Y scrolling.",
+  "author": "Hand-MPRIS",
+  "entrypoint": "air_mouse.plugin:AirMousePlugin",
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "vision.landmarks.read",
+    "input.pointer.control"
+  ],
+  "dependencies": [],
+  "bundled": true,
+  "license": "MIT"
+}
